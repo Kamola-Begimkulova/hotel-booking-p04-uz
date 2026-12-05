@@ -84,3 +84,8 @@ Mantiq (reserve, cancel, find_free_rooms) bir qatorga ham o'zgarmadi.
 - [x] requirements.md da R1-R6
 - [x] diagrams.drawio da P03 sahifalari va "Classes - after"
 - [x] design-notes.md da P03 javoblari va P04 bo'limlari
+
+
+
+
+# P06 design notes
