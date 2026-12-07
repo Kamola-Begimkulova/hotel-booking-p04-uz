@@ -131,3 +131,14 @@ paths:
                     type: integer
                   db_queries:
                     type: integer
+                  notifications:
+                    type: object
+                    properties:
+                      queued:
+                        type: integer
+                      completed:
+                        type: integer
+                      rejected:
+                        type: integer
+                      in_flight:
+                        type: integer

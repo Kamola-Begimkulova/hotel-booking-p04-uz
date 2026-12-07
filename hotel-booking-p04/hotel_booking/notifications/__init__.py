@@ -16,8 +16,16 @@ class ConfirmationMessage:
     check_out: date
 
 
+@dataclass(frozen=True)
+class NotificationCounts:
+    queued: int
+    completed: int
+    rejected: int
+    in_flight: int
+
+
 class Notifier(Protocol):
     def send_confirmation(self, message: ConfirmationMessage) -> None: ...
 
 
-__all__ = ["ConfirmationMessage", "Notifier"]
+__all__ = ["ConfirmationMessage", "NotificationCounts", "Notifier"]

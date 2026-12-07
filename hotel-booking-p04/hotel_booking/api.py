@@ -1,6 +1,7 @@
 """HTTP API qatlami (FastAPI): kesh (cache-aside), /stats va invalidatsiya bilan."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -11,6 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from hotel_booking.api_cache import AvailabilityCache
+from hotel_booking.notifications import NotificationCounts
 from hotel_booking.reservations import BookingService, DateRange, Guest
 from hotel_booking.rooms import Room
 
@@ -45,9 +47,17 @@ def create_app(
     service: BookingService,
     cache: AvailabilityCache | None = None,
     get_db_queries: Callable[[], int] | None = None,
+    get_notification_counts: Callable[[], NotificationCounts] | None = None,
+    on_shutdown: Callable[[], None] | None = None,
     openapi_path: Path | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Mehmonxona bron qilish API", version="0.8.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        if on_shutdown is not None:
+            on_shutdown()
+
+    app = FastAPI(title="Mehmonxona bron qilish API", version="0.10.0", lifespan=lifespan)
     spec_path = openapi_path or Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"
     stats = ApiStats()
 
@@ -58,12 +68,23 @@ def create_app(
         return FileResponse(spec_path, media_type="application/yaml")
 
     @app.get("/stats")
-    def get_stats() -> dict[str, int]:
+    def get_stats() -> dict[str, object]:
+        counts = (
+            get_notification_counts()
+            if get_notification_counts is not None
+            else NotificationCounts(0, 0, 0, 0)
+        )
         return {
             "searches": stats.searches,
             "cache_hits": stats.cache_hits,
             "cache_misses": stats.cache_misses,
             "db_queries": get_db_queries() if get_db_queries is not None else 0,
+            "notifications": {
+                "queued": counts.queued,
+                "completed": counts.completed,
+                "rejected": counts.rejected,
+                "in_flight": counts.in_flight,
+            },
         }
 
     @app.get("/rooms/free")

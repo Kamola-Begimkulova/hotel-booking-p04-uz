@@ -1,13 +1,14 @@
-"""P07–P09 API testlari (FastAPI TestClient orqali). Ishga tushirish: python -m unittest -v"""
+"""P07–P10 API testlari (FastAPI TestClient orqali). Ishga tushirish: python -m unittest -v"""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+import time
 import unittest
 
 from fastapi.testclient import TestClient
 
 from hotel_booking.api import create_app
 from hotel_booking.api_cache import InMemoryAvailabilityCache
-from hotel_booking.notifications.internal import EmailSender
+from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, SlowEmailSender
 from hotel_booking.payments.internal import SimulatedPaymentGateway
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryReservationStore
@@ -179,6 +180,87 @@ class ApiTests(unittest.TestCase):
         store.save(Reservation("R101", Guest("Madina", "madina@example.com"), R7, stay1))
         with self.assertRaises(OverlapRejected):
             store.save(Reservation("R102", Guest("Otabek", "otabek@example.com"), R7, stay2))
+
+    # 9 - P10: sekin pochta serverida ham navbat tufayli bron darhol 201 qaytaradi
+    def test_queued_notifier_makes_booking_fast_while_sender_is_slow(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        notifier = QueuedNotifier(SlowEmailSender(delay_seconds=0.3), max_queue_size=8)
+        service = BookingService(rooms, store, notifier, payments=SimulatedPaymentGateway())
+        client = TestClient(create_app(service, get_notification_counts=notifier.counts))
+
+        t0 = time.perf_counter()
+        res = client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        elapsed = time.perf_counter() - t0
+        self.assertEqual(res.status_code, 201)
+        self.assertLess(elapsed, 0.2)
+
+        notifier.drain(timeout=5.0)
+        stats = client.get("/stats").json()["notifications"]
+        self.assertEqual(stats["queued"], 1)
+        self.assertEqual(stats["completed"], 1)
+        self.assertEqual(stats["rejected"], 0)
+        self.assertEqual(stats["in_flight"], 0)
+
+    # 10 - P10: navbat to'lganda backpressure xabarni rad etadi (rejected), lekin hamma bron 201 bo'ladi
+    def test_bounded_queue_counts_rejected_when_full_while_booking_succeeds(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        notifier = QueuedNotifier(SlowEmailSender(delay_seconds=0.2), max_queue_size=2)
+        service = BookingService(rooms, store, notifier, payments=SimulatedPaymentGateway())
+        client = TestClient(create_app(service, get_notification_counts=notifier.counts))
+
+        for day in range(1, 7):
+            res = client.post(
+                "/reservations",
+                json={
+                    "guest_name": f"Guest-{day}",
+                    "guest_email": f"g{day}@example.com",
+                    "room_number": "R7",
+                    "check_in": f"2026-12-{day:02d}",
+                    "check_out": f"2026-12-{day + 1:02d}",
+                },
+            )
+            self.assertEqual(res.status_code, 201)
+
+        notifier.drain(timeout=5.0)
+        stats = client.get("/stats").json()["notifications"]
+        self.assertEqual(stats["queued"] + stats["rejected"], 6)
+        self.assertGreater(stats["rejected"], 0)
+        self.assertEqual(stats["completed"], stats["queued"])
+
+    # 11 - P10: ilova to'xtaganda (shutdown) drain qolgan xabarlarni yuborib tugatadi
+    def test_drain_flushes_pending_notifications_on_shutdown(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        notifier = QueuedNotifier(SlowEmailSender(delay_seconds=0.05), max_queue_size=8)
+        service = BookingService(rooms, store, notifier, payments=SimulatedPaymentGateway())
+        with TestClient(create_app(service, get_notification_counts=notifier.counts, on_shutdown=notifier.drain)) as c:
+            for day in range(1, 4):
+                res = c.post(
+                    "/reservations",
+                    json={
+                        "guest_name": f"Guest-{day}",
+                        "guest_email": f"g{day}@example.com",
+                        "room_number": "R7",
+                        "check_in": f"2027-01-{day:02d}",
+                        "check_out": f"2027-01-{day + 1:02d}",
+                    },
+                )
+                self.assertEqual(res.status_code, 201)
+
+        counts = notifier.counts()
+        self.assertEqual(counts.completed, 3)
+        self.assertEqual(counts.in_flight, 0)
 
 
 if __name__ == "__main__":

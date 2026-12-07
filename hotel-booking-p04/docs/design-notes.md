@@ -162,3 +162,17 @@ Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (ham
 - `test_api.py` ga 2 ta concurrency testi qo'shildi (jami 16 ta test: `OK`).
 - `lint-imports`: `Contracts: 3 kept, 0 broken.`
 - `docs/interleaving.md` va `docs/adr-003-booking-concurrency.md` yozildi.
+
+
+# P10 design notes
+
+## 1-6-qadamlar - Sekin jo'natuvchi, chegaralangan navbat va Shutdown drain
+- `notifications/__init__.py` ga `NotificationCounts` (`queued`, `completed`, `rejected`, `in_flight`) qo'shildi.
+- `notifications/internal.py` ga `SlowEmailSender` va `QueuedNotifier(max_queue_size=8)` qo'shildi.
+- `api.py` va `openapi.yaml` dagi `GET /stats` ga `notifications` hisoblagichlari qo'shildi; `FastAPI lifespan` shutdown da `notifier.drain()` chaqiriladi.
+- `tools/burst.py` bilan 30 ta bron yuborilganda (`HOTEL_EMAIL_DELAY=0.2`, `HOTEL_QUEUE_SIZE=8`): `30/30` bron `201 Accepted` (`avg 1.97 ms`), `queued=9`, `rejected=21`.
+
+## 7-8-qadamlar - Testlar va ADR-004
+- `test_api.py` ga 3 ta queue testi qo'shildi (jami 19 ta test: `OK`).
+- `lint-imports`: `Contracts: 3 kept, 0 broken.`
+- `docs/queue-trace.md` va `docs/adr-004-notification-concurrency.md` yozildi.

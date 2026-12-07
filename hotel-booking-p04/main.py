@@ -16,7 +16,7 @@ import uvicorn
 
 from hotel_booking.api import create_app
 from hotel_booking.api_cache import AvailabilityCache, InMemoryAvailabilityCache, RedisAvailabilityCache
-from hotel_booking.notifications.internal import EmailSender
+from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, SlowEmailSender
 from hotel_booking.payments.internal import SimulatedPaymentGateway
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationRepository
 from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
@@ -105,10 +105,15 @@ def build_web_app():
     rooms = CountingRoomCatalog(raw_rooms, counter)
     store = CountingReservationStore(raw_store, counter)
     slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))
+    email_delay = float(os.getenv("HOTEL_EMAIL_DELAY", "0"))
+    queue_size = int(os.getenv("HOTEL_QUEUE_SIZE", "8"))
+    inner_sender = SlowEmailSender(email_delay) if email_delay > 0 else EmailSender()
+    notifier = QueuedNotifier(inner_sender, max_queue_size=queue_size)
+
     service = BookingService(
         rooms,
         store,
-        EmailSender(),
+        notifier,
         payments=SimulatedPaymentGateway(),
         slow_step_seconds=slow_step,
     )
@@ -121,7 +126,13 @@ def build_web_app():
     else:
         cache = RedisAvailabilityCache(os.getenv("REDIS_URL", DEFAULT_REDIS_URL))
 
-    return create_app(service, cache=cache, get_db_queries=lambda: counter.count)
+    return create_app(
+        service,
+        cache=cache,
+        get_db_queries=lambda: counter.count,
+        get_notification_counts=notifier.counts,
+        on_shutdown=notifier.drain,
+    )
 
 
 def run_demo() -> None:
