@@ -5,6 +5,7 @@ root_package = "hotel_booking"
 name = "No module imports internal code"
 type = "forbidden"
 source_modules = [
+    "hotel_booking.api",
     "hotel_booking.rooms",
     "hotel_booking.reservations",
     "hotel_booking.payments",

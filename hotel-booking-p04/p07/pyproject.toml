@@ -1,0 +1,40 @@
+[tool.importlinter]
+root_package = "hotel_booking"
+
+[[tool.importlinter.contracts]]
+name = "No module imports internal code"
+type = "forbidden"
+source_modules = [
+    "hotel_booking.api",
+    "hotel_booking.rooms",
+    "hotel_booking.reservations",
+    "hotel_booking.payments",
+    "hotel_booking.notifications",
+]
+forbidden_modules = [
+    "hotel_booking.rooms.internal",
+    "hotel_booking.reservations.internal",
+    "hotel_booking.payments.internal",
+    "hotel_booking.notifications.internal",
+]
+
+[[tool.importlinter.contracts]]
+name = "Supporting modules do not depend on Reservations"
+type = "forbidden"
+source_modules = [
+    "hotel_booking.rooms",
+    "hotel_booking.payments",
+    "hotel_booking.notifications",
+]
+forbidden_modules = [
+    "hotel_booking.reservations",
+]
+
+[[tool.importlinter.contracts]]
+name = "Rooms, Payments, and Notifications are independent"
+type = "independence"
+modules = [
+    "hotel_booking.rooms",
+    "hotel_booking.payments",
+    "hotel_booking.notifications",
+]

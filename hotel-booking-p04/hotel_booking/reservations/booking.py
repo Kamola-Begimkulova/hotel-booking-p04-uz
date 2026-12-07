@@ -39,7 +39,8 @@ class BookingService:
 
         time.sleep(self.slow_step_seconds)  # odatda 0; musobaqa demosi bu qadamni sekinlashtiradi
 
-        reservation = Reservation(f"R{101 + self.store.count()}", guest, room, stay)
+        booked_room = Room(room.number, room_info.room_type, room_info.nightly_rate, room_info.in_service)
+        reservation = Reservation(f"R{101 + self.store.count()}", guest, booked_room, stay)
         if self.payments is not None:
             total_amount = stay.nights() * room_info.nightly_rate
             payment = self.payments.charge_deposit(PaymentRequest(reservation.id, guest.name, total_amount))
@@ -61,4 +62,7 @@ class BookingService:
 
     def cancel(self, reservation_id: str) -> bool:
         reservation = self.store.find(reservation_id)
-        return reservation is not None and reservation.cancel()
+        if reservation is None or not reservation.cancel():
+            return False
+        self.store.save(reservation)
+        return True

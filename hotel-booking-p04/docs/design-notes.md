@@ -114,3 +114,23 @@ Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (ham
 - [x] `lint-imports` — 3 ta kontrakt o'tadi (`3 kept, 0 broken`)
 - [x] `docs/adr-001-modular-monolith.md` yozildi
 - [x] `docs/diagrams.drawio` ga `"Modules"` sahifasi qo'shildi
+
+
+# P07 design notes
+
+## 1-qadam - Sig'im bahosi
+`docs/capacity.md` da yuklama, saqlash hajmi va tarmoq o'tkazuvchanligi hisoblandi (pikda ~3.3–10 req/s, yiliga ~20 MB DB hajmi, ~20 KB/s tarmoq).
+
+## 2-3-qadamlar - PostgreSQL va OpenAPI shartnomasi
+- `docker-compose.yml` (PostgreSQL 18) va `db/init.sql` (`rooms`, `reservations` jadvallari hamda `R7`, `R8` boshlang'ich ma'lumotlari) yozildi.
+- `docs/openapi.yaml` da `/rooms/free`, `/reservations`, `/reservations/{reservation_id}` endpointlari va status kodlari (`200`, `201`, `204`, `400`, `404`, `409`) tavsiflandi.
+
+## 4-6-qadamlar - FastAPI veb-ilova va API testlari
+- `hotel_booking/api.py` to'rtta moduldan tashqarida yaratildi va faqat `BookingService` public kontraktiga tayanadi (`pyproject.toml` da ham tekshirildi).
+- `test_api.py` da `TestClient` orqali 4 ta API testi qo'shildi (`200` + `limit`/`after` sahifalash, `201` -> `409`, `400`, `204` -> `404`).
+
+## 7-8-qadamlar - PostgreSQL omborlari va ulash
+- `PostgresRoomCatalog` (`rooms/internal.py`) va `PostgresReservationStore` (`reservations/internal.py`) qo'shildi.
+- `Reservation.blocks` xona raqami (`room.number`) bo'yicha tekshirishga o'tkazildi va `BookingService.cancel` bekor qilingan holatni `store.save(reservation)` orqali bazaga yozadi.
+- `main.py` endi `http://127.0.0.1:5080` da FastAPI serverini ishga tushiradi (`--demo` va `--race` rejimlari saqlangan).
+- Natija: `python -m unittest -v` (12 ta test: 8 ta domen + 4 ta API) o'tdi, `lint-imports` (`3 kept, 0 broken`) o'tdi. (Eslatma: joriy kompyuterda Docker Desktop o'rnatilmagani uchun PostgreSQL konteyneri mahalliy ishga tushirilmadi; Docker Desktop yoqilgan muhitda `docker compose up -d` bilan to'g'ridan-to'g'ri ishlaydi).

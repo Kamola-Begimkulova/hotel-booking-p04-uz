@@ -1,28 +1,34 @@
-"""P06 - ishga tushirish va ulash (wiring) fayli.
+"""P07 - ishga tushirish va ulash (wiring) fayli.
 
 Ilovada ichki (internal) sinflarni import qiladigan yagona fayl shu.
-python main.py          -> oddiy demo
+python main.py          -> http://localhost:5080 veb-ilova (PostgreSQL omborlari bilan)
+python main.py --demo   -> P06 9 qatorli demo
 python main.py --race   -> ikki mehmon bir vaqtda bitta xonani bron qiladi
 """
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
 from datetime import date
 
+import uvicorn
+
+from hotel_booking.api import create_app
 from hotel_booking.notifications.internal import EmailSender
 from hotel_booking.payments.internal import SimulatedPaymentGateway
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
-from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
 from hotel_booking.rooms import Room
-from hotel_booking.rooms.internal import InMemoryRoomCatalog
+from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
 
-R7 = Room("R7", "Standard")
-R8 = Room("R8", "Deluxe")
+R7 = Room("R7", "Standard", nightly_rate=100)
+R8 = Room("R8", "Deluxe", nightly_rate=150)
 MADINA = Guest("Madina", "madina@example.com")
 OTABEK = Guest("Otabek", "otabek@example.com")
 NILUFAR = Guest("Nilufar", "nilufar@example.com")
+DEFAULT_DSN = "postgresql://hotel:hotel_password@localhost:5432/hotel_booking"
 
 
 def nov(check_in: int, check_out: int) -> DateRange:
@@ -31,6 +37,17 @@ def nov(check_in: int, check_out: int) -> DateRange:
 
 def names(rooms: list[Room]) -> str:
     return ", ".join(room.number for room in rooms)
+
+
+def build_web_service() -> BookingService:
+    if os.getenv("USE_IN_MEMORY") == "1":
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+    else:
+        dsn = os.getenv("DATABASE_URL", DEFAULT_DSN)
+        rooms = PostgresRoomCatalog(dsn)
+        store = PostgresReservationStore(dsn)
+    return BookingService(rooms, store, EmailSender(), payments=SimulatedPaymentGateway())
 
 
 def run_demo() -> None:
@@ -54,7 +71,6 @@ def run_demo() -> None:
 def run_race() -> None:
     rooms = InMemoryRoomCatalog([R7, R8])
     store = InMemoryReservationStore()
-    # Endi har bir so'rov tekshirish bilan saqlash orasida yarim soniya kutadi.
     service = BookingService(rooms, store, EmailSender(), slow_step_seconds=0.5)
     stay = nov(12, 14)
     results: dict[str, BookingResult] = {}
@@ -63,7 +79,7 @@ def run_race() -> None:
     madina_request = threading.Thread(target=lambda: results.update(Madina=service.reserve(MADINA, R7, stay)))
     otabek_request = threading.Thread(target=lambda: results.update(Otabek=service.reserve(OTABEK, R7, stay)))
     madina_request.start()
-    time.sleep(0.1)  # Otabek Madinadan sal keyin bosadi
+    time.sleep(0.1)
     otabek_request.start()
     madina_request.join()
     otabek_request.join()
@@ -76,5 +92,15 @@ def run_race() -> None:
           if confirmed > 1 else "R7 faqat bitta mehmonda.")
 
 
+def run_web() -> None:
+    app = create_app(build_web_service())
+    uvicorn.run(app, host="127.0.0.1", port=5080)
+
+
 if __name__ == "__main__":
-    run_race() if "--race" in sys.argv else run_demo()
+    if "--race" in sys.argv:
+        run_race()
+    elif "--demo" in sys.argv:
+        run_demo()
+    else:
+        run_web()

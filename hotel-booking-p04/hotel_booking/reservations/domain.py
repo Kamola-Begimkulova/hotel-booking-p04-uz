@@ -47,7 +47,11 @@ class Reservation:
 
     # Bron so'rovni to'sadi, agar u hali Confirmed bo'lsa, xona bir xil bo'lsa va kamida bitta tun umumiy bo'lsa.
     def blocks(self, room: Room, stay: DateRange) -> bool:
-        return self.status == ReservationStatus.CONFIRMED and self.room == room and self.stay.overlaps(stay)
+        return (
+            self.status == ReservationStatus.CONFIRMED
+            and self.room.number == room.number
+            and self.stay.overlaps(stay)
+        )
 
     def cancel(self) -> bool:
         if self.status == ReservationStatus.CANCELLED:
