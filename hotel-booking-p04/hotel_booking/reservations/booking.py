@@ -7,7 +7,7 @@ from hotel_booking.notifications import ConfirmationMessage, Notifier
 from hotel_booking.payments import PaymentGateway, PaymentRequest
 from hotel_booking.rooms import Room, RoomCatalog
 
-from .domain import BookingResult, DateRange, Guest, Reservation, ReservationRepository
+from .domain import BookingResult, DateRange, Guest, OverlapRejected, Reservation, ReservationRepository
 
 
 class BookingService:
@@ -40,14 +40,17 @@ class BookingService:
         time.sleep(self.slow_step_seconds)  # odatda 0; musobaqa demosi bu qadamni sekinlashtiradi
 
         booked_room = Room(room.number, room_info.room_type, room_info.nightly_rate, room_info.in_service)
-        reservation = Reservation(f"R{101 + self.store.count()}", guest, booked_room, stay)
+        reservation = Reservation(self.store.next_reservation_id(), guest, booked_room, stay)
         if self.payments is not None:
             total_amount = stay.nights() * room_info.nightly_rate
             payment = self.payments.charge_deposit(PaymentRequest(reservation.id, guest.name, total_amount))
             if not payment.paid:
                 return BookingResult("PaymentFailed")
 
-        self.store.save(reservation)
+        try:
+            self.store.save(reservation)
+        except OverlapRejected:
+            return BookingResult("Unavailable")
         self.notifier.send_confirmation(
             ConfirmationMessage(
                 reservation_id=reservation.id,

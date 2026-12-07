@@ -69,8 +69,13 @@ class BookingResult:
         return self.outcome if self.reservation_id is None else f"{self.outcome} {self.reservation_id}"
 
 
+class OverlapRejected(Exception):
+    """Ombor yoki baza kesishuvchi tasdiqlangan bronni rad etganda ko'tariladi."""
+
+
 # Ombor shartnomasi: BookingService faqat shu interfeysni biladi.
 class ReservationRepository(Protocol):
+    def next_reservation_id(self) -> str: ...
     def count(self) -> int: ...
     def has_overlap(self, room: Room, stay: DateRange) -> bool: ...
     def save(self, reservation: Reservation) -> None: ...

@@ -59,6 +59,10 @@ class CountingReservationStore:
         self._inner = inner
         self._counter = counter
 
+    def next_reservation_id(self) -> str:
+        self._counter.inc()
+        return self._inner.next_reservation_id()
+
     def count(self) -> int:
         self._counter.inc()
         return self._inner.count()
@@ -100,7 +104,14 @@ def build_web_app():
 
     rooms = CountingRoomCatalog(raw_rooms, counter)
     store = CountingReservationStore(raw_store, counter)
-    service = BookingService(rooms, store, EmailSender(), payments=SimulatedPaymentGateway())
+    slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))
+    service = BookingService(
+        rooms,
+        store,
+        EmailSender(),
+        payments=SimulatedPaymentGateway(),
+        slow_step_seconds=slow_step,
+    )
 
     cache: AvailabilityCache | None
     if os.getenv("NO_CACHE") == "1":
@@ -156,7 +167,7 @@ def run_race() -> None:
 
 
 def run_web() -> None:
-    port = int(os.getenv("PORT", "5080"))
+    port = int(os.getenv("HOTEL_PORT", os.getenv("PORT", "5080")))
     uvicorn.run(build_web_app(), host="127.0.0.1", port=port)
 
 

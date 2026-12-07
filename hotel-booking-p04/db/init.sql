@@ -1,4 +1,8 @@
--- P07: Mehmonxona bron qilish jadvallari va boshlang'ich xonalar
+-- P09: btree_gist, id ketma-ketligi va double-booking ni taqiqlovchi exclusion constraint
+
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+CREATE SEQUENCE IF NOT EXISTS reservation_id_seq START 101;
 
 CREATE TABLE IF NOT EXISTS rooms (
     number TEXT PRIMARY KEY,
@@ -14,7 +18,13 @@ CREATE TABLE IF NOT EXISTS reservations (
     room_number TEXT NOT NULL REFERENCES rooms(number),
     check_in DATE NOT NULL,
     check_out DATE NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('Confirmed', 'Cancelled'))
+    status TEXT NOT NULL CHECK (status IN ('Confirmed', 'Cancelled')),
+    CONSTRAINT no_overlapping_confirmed_bookings
+        EXCLUDE USING gist (
+            room_number WITH =,
+            daterange(check_in, check_out, '[)') WITH &&
+        )
+        WHERE (status = 'Confirmed')
 );
 
 INSERT INTO rooms (number, room_type, nightly_rate, in_service)

@@ -147,3 +147,18 @@ Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (ham
 - Muvaffaqiyatli `POST /reservations` (`201`) va `DELETE /reservations/{id}` (`204`) `availability:version` ni oshiradi (`bump_version()`).
 - `test_api.py` ga 2 ta kesh testi qo'shildi (jami 14 ta test: `OK`).
 - `docs/cache-experiment.md` va `docs/adr-002-cache-availability.md` yozildi.
+
+
+# P09 design notes
+
+## 1-7-qadamlar - Poyga, qulflar va Exclusion Constraint
+- `db/init.sql` ga `btree_gist`, `reservation_id_seq` va `no_overlapping_confirmed_bookings` (`EXCLUDE USING gist`) qo'shildi.
+- `OverlapRejected` istisnosi va `ReservationRepository.next_reservation_id()` qo'shildi (`BookingService` rad etilgan saqlashni `Unavailable` -> `409 Conflict` ga aylantiradi).
+- `InMemoryReservationStore` ichida `threading.Lock` ostida tekshirish va `OverlapRejected` qo'shildi (`python main.py --race` endi `1` ta tasdiqlangan bron qoldiradi).
+- `PostgresReservationStore` `23P01` (`ExclusionViolation`) ni `OverlapRejected` ga o'giradi.
+- `tools/race_http.py` va `main.py` (`HOTEL_SLOW_STEP`, `HOTEL_PORT`) qo'shildi: parallel so'rovlarda bittasi `201 Created`, ikkinchisi `409 Conflict` oladi.
+
+## 8-qadam - Tekshiruv va hujjatlar
+- `test_api.py` ga 2 ta concurrency testi qo'shildi (jami 16 ta test: `OK`).
+- `lint-imports`: `Contracts: 3 kept, 0 broken.`
+- `docs/interleaving.md` va `docs/adr-003-booking-concurrency.md` yozildi.

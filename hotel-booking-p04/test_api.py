@@ -1,4 +1,6 @@
-"""P07 + P08 API testlari (FastAPI TestClient orqali). Ishga tushirish: python -m unittest -v"""
+"""P07–P09 API testlari (FastAPI TestClient orqali). Ishga tushirish: python -m unittest -v"""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 import unittest
 
 from fastapi.testclient import TestClient
@@ -7,7 +9,7 @@ from hotel_booking.api import create_app
 from hotel_booking.api_cache import InMemoryAvailabilityCache
 from hotel_booking.notifications.internal import EmailSender
 from hotel_booking.payments.internal import SimulatedPaymentGateway
-from hotel_booking.reservations import BookingService
+from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog
@@ -135,6 +137,48 @@ class ApiTests(unittest.TestCase):
 
         after_cancel = [r["number"] for r in self.client.get(url).json()["rooms"]]
         self.assertEqual(after_cancel, ["R7", "R8"])
+
+    # 7 - P09: bir vaqtda kelgan ikkita bron so'rovidan faqat bittasi 201 oladi, ikkinchisi 409
+    def test_concurrent_bookings_only_one_succeeds(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        service = BookingService(
+            rooms,
+            store,
+            EmailSender(),
+            payments=SimulatedPaymentGateway(),
+            slow_step_seconds=0.1,
+        )
+        client = TestClient(create_app(service, cache=InMemoryAvailabilityCache()))
+
+        def book(name: str, email: str) -> int:
+            res = client.post(
+                "/reservations",
+                json={
+                    "guest_name": name,
+                    "guest_email": email,
+                    "room_number": "R7",
+                    "check_in": "2026-11-12",
+                    "check_out": "2026-11-14",
+                },
+            )
+            return res.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(book, "Madina", "madina@example.com")
+            f2 = pool.submit(book, "Otabek", "otabek@example.com")
+            statuses = sorted([f1.result(), f2.result()])
+
+        self.assertEqual(statuses, [201, 409])
+
+    # 8 - P09: ombor darajasida to'g'ridan-to'g'ri kesishuv saqlash OverlapRejected bilan rad etiladi
+    def test_store_rejects_overlap_directly_with_overlap_rejected(self):
+        store = InMemoryReservationStore()
+        stay1 = DateRange(date(2026, 11, 12), date(2026, 11, 14))
+        stay2 = DateRange(date(2026, 11, 13), date(2026, 11, 15))
+        store.save(Reservation("R101", Guest("Madina", "madina@example.com"), R7, stay1))
+        with self.assertRaises(OverlapRejected):
+            store.save(Reservation("R102", Guest("Otabek", "otabek@example.com"), R7, stay2))
 
 
 if __name__ == "__main__":
