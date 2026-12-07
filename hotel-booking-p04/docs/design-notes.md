@@ -217,3 +217,17 @@ Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (ham
 - `test_api.py` ga 4 ta 2PC testi qo'shildi (jami 30 ta test: `OK`).
 - `lint-imports`: `Contracts: 3 kept, 0 broken.`
 - `docs/two-databases.md`, `docs/two-phase-cost.md` va `docs/adr-007-two-phase-commit.md` yozildi.
+
+
+# P12c design notes
+
+## 1-2-qadamlar - Broker, Transactional Outbox va Idempotent Email
+- `docker-compose.yml` ga `broker` (`redis:8`, `appendfsync always`, port `6380`) qo'shildi.
+- `db/init.sql` ga `outbox`, `emails`, `saga_runs`, `clashes` jadvallari va `reservations.status` ga `Pending` holati qo'shildi.
+- `hotel_booking/notifications/outbox.py` da `OutboxStore`, `MessageBroker`, `OutboxRelay` va `IdempotentEmailService` yozildi.
+
+## 3-6-qadamlar - BookingSaga, VersionVector, testlar va ADR-008
+- `hotel_booking/saga.py` da 3 bosqichli `BookingSaga` (`HOLD -> CHARGE -> CONFIRM + Outbox`), `CardCompanyClient` va `recover()` yozildi.
+- `hotel_booking/version_vector.py` da `VersionVector`, `ClashRecord` va `api.py` da `PATCH /reservations/{id}/request` qo'shildi.
+- `test_api.py` ga 5 ta P12c testi qo'shildi (jami 35 ta test: `OK`, `lint-imports`: `3 kept, 0 broken`).
+- `docs/outbox-trace.md`, `docs/saga-trace.md`, `docs/clash-report.md` va `docs/adr-008-sagas-and-one-database.md` yozildi.

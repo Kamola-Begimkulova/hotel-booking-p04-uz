@@ -33,22 +33,34 @@ class Guest:
 
 
 class ReservationStatus(Enum):
+    PENDING = "Pending"
     CONFIRMED = "Confirmed"
     CANCELLED = "Cancelled"
 
 
 class Reservation:
-    def __init__(self, reservation_id: str, guest: Guest, room: Room, stay: DateRange) -> None:
+    def __init__(
+        self,
+        reservation_id: str,
+        guest: Guest,
+        room: Room,
+        stay: DateRange,
+        status: ReservationStatus = ReservationStatus.CONFIRMED,
+        special_request: str = "",
+        version_vector: dict[str, int] | None = None,
+    ) -> None:
         self.id = reservation_id
         self.guest = guest
         self.room = room
         self.stay = stay
-        self.status = ReservationStatus.CONFIRMED
+        self.status = status
+        self.special_request = special_request
+        self.version_vector: dict[str, int] = dict(version_vector or {})
 
-    # Bron so'rovni to'sadi, agar u hali Confirmed bo'lsa, xona bir xil bo'lsa va kamida bitta tun umumiy bo'lsa.
+    # Bron so'rovni to'sadi, agar u Pending yoki Confirmed bo'lsa, xona bir xil bo'lsa va kamida bitta tun umumiy bo'lsa.
     def blocks(self, room: Room, stay: DateRange) -> bool:
         return (
-            self.status == ReservationStatus.CONFIRMED
+            self.status in (ReservationStatus.PENDING, ReservationStatus.CONFIRMED)
             and self.room.number == room.number
             and self.stay.overlaps(stay)
         )

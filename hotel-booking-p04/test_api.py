@@ -9,14 +9,23 @@ from fastapi.testclient import TestClient
 from hotel_booking.api import create_app
 from hotel_booking.api_cache import InMemoryAvailabilityCache
 from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, SlowEmailSender
+from hotel_booking.notifications.outbox import (
+    IdempotentEmailService,
+    InMemoryBroker,
+    InMemoryOutboxStore,
+    OutboxNote,
+    OutboxRelay,
+)
 from hotel_booking.payments.internal import InMemoryPaymentAccountStore, SimulatedPaymentGateway
 from hotel_booking.read_routing import RoutingReservationRepository
-from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
+from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation, ReservationStatus
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.retry import retry_with_jitter
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog
+from hotel_booking.saga import BookingSaga, CardCompanyClient, SagaCrashError
 from hotel_booking.two_phase import CoordinatorCrashError, InMemoryDecisionLog, TwoPhaseCoordinator
+from hotel_booking.version_vector import InMemoryClashStore
 
 R7 = Room("R7", "Standard", nightly_rate=100)
 R8 = Room("R8", "Deluxe", nightly_rate=150)
@@ -544,6 +553,104 @@ class ApiTests(unittest.TestCase):
         p_res.rollback_prepared("tx-R101")
         self.assertFalse(accounts.has_prepared("tx-R101"))
         self.assertFalse(store.has_prepared("tx-R101"))
+
+    # 23 - P12c: Outbox + Relay + IdempotentEmailService xabarni yo'qotmaydi va dublikat yubormaydi
+    def test_outbox_relay_and_idempotent_email_never_loses_or_duplicates(self):
+        outbox = InMemoryOutboxStore()
+        broker = InMemoryBroker()
+        emails = IdempotentEmailService()
+        relay = OutboxRelay(outbox, broker, emails)
+
+        note = OutboxNote(note_id="note-R101", payload={"reservation_id": "R101", "guest_email": "m@e.com"})
+        outbox.add(note)
+        self.assertEqual(relay.relay_once(), 1)
+        self.assertEqual(len(broker.read_all("notes")), 1)
+        self.assertEqual(len(emails.sent_emails), 1)
+        self.assertEqual(len(outbox.pending()), 0)
+
+        # Xuddi shu note_id ikkinchi marta kelsa o'tkazib yuboriladi (skip)
+        self.assertFalse(emails.handle(note))
+        self.assertEqual(len(emails.sent_emails), 1)
+
+    # 24 - P12c: Saga muvaffaqiyatli kartada Confirmed + Outbox yozadi
+    def test_saga_confirms_and_writes_outbox_when_card_succeeds(self):
+        store = InMemoryReservationStore()
+        outbox = InMemoryOutboxStore()
+        card = CardCompanyClient()
+        saga = BookingSaga(InMemoryRoomCatalog([R7, R8]), store, outbox, card)
+
+        res = saga.execute(Guest("Madina", "m@e.com"), R7, DateRange(date(2026, 11, 12), date(2026, 11, 14)))
+        self.assertEqual(str(res), "Accepted R101")
+        self.assertEqual(store.find("R101").status, ReservationStatus.CONFIRMED)
+        self.assertEqual(card.charges["c-R101"], ("Madina", 240))
+        self.assertEqual(len(outbox.pending()), 1)
+
+    # 25 - P12c: Karta rad etilganda Saga Pending xonani darhol bo'shatadi
+    def test_saga_releases_room_when_card_is_declined(self):
+        store = InMemoryReservationStore()
+        outbox = InMemoryOutboxStore()
+        card = CardCompanyClient(declined_guests={"Madina"})
+        saga = BookingSaga(InMemoryRoomCatalog([R7, R8]), store, outbox, card)
+
+        res = saga.execute(Guest("Madina", "m@e.com"), R7, DateRange(date(2026, 11, 12), date(2026, 11, 14)))
+        self.assertEqual(str(res), "PaymentFailed")
+        self.assertEqual(store.find("R101").status, ReservationStatus.CANCELLED)
+        self.assertFalse(store.has_overlap(R7, DateRange(date(2026, 11, 12), date(2026, 11, 14))))
+        self.assertEqual(len(outbox.pending()), 0)
+
+    # 26 - P12c: To'lovdan keyin qulash -> recover() va rad etilgan refund in-tray ga tushadi
+    def test_saga_recovers_after_crash_and_sends_failed_refund_to_in_tray(self):
+        room_out = Room("R7", "Standard", nightly_rate=100, in_service=True)
+        catalog = InMemoryRoomCatalog([room_out])
+        store = InMemoryReservationStore()
+        outbox = InMemoryOutboxStore()
+        card = CardCompanyClient(refuse_refunds=True)
+        saga = BookingSaga(catalog, store, outbox, card, fail_after_charge=True)
+
+        with self.assertRaises(SagaCrashError):
+            saga.execute(Guest("Madina", "m@e.com"), room_out, DateRange(date(2026, 11, 12), date(2026, 11, 14)))
+
+        # Endi R7 xizmatdan chiqariladi (ta'mirga), keyin recover() ishga tushiriladi
+        catalog._by_number["R7"] = Room("R7", "Standard", nightly_rate=100, in_service=False)
+        saga.fail_after_charge = False
+        self.assertEqual(saga.recover(), 1)
+        run = saga.runs["saga-R101"]
+        self.assertTrue(run.needs_manual_review)
+        self.assertEqual(run.status, "NEEDS_MANUAL_REVIEW")
+
+    # 27 - P12c: Version vector: yangi (200), eski (409 StaleEdit), parallel (409 clash -> clashes)
+    def test_version_vector_accepts_newer_refuses_stale_and_records_clash(self):
+        store = InMemoryReservationStore()
+        clashes = InMemoryClashStore()
+        service = BookingService(InMemoryRoomCatalog([R7, R8]), store, EmailSender())
+        client = TestClient(create_app(service, clash_store=clashes))
+
+        created = client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        res_id = created.json()["id"]
+
+        # 1. Yangi tahrir (desk-1: 1) -> qabul qilinadi (200)
+        ok = client.patch(f"/reservations/{res_id}/request", json={"special_request": "Kechki kirish", "vector": {"desk-1": 1}})
+        self.assertEqual(ok.status_code, 200)
+
+        # 2. Eski tahrir (desk-1: 0) -> rad etiladi (409 StaleEdit)
+        stale = client.patch(f"/reservations/{res_id}/request", json={"special_request": "Eski", "vector": {"desk-1": 0}})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["detail"], "StaleEdit")
+
+        # 3. Parallel tahrir (tablet-1: 1, desk-1: 0) -> Clash saqlanadi!
+        clash = client.patch(f"/reservations/{res_id}/request", json={"special_request": "Ikki krovat", "vector": {"tablet-1": 1}})
+        self.assertEqual(clash.status_code, 409)
+        self.assertEqual(clash.json()["detail"], "ConcurrentEditClash")
+        self.assertEqual(len(clashes.clashes), 1)
 
 
 if __name__ == "__main__":

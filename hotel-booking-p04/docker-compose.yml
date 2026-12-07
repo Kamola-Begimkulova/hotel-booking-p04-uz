@@ -70,6 +70,19 @@ services:
       timeout: 5s
       retries: 10
 
+  broker:
+    image: redis:8
+    container_name: hotel-booking-broker
+    command: redis-server --appendonly yes --appendfsync always
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      retries: 30
+    volumes:
+      - broker-data:/data
+
   payments-db:
     image: postgres:18
     container_name: hotel-booking-payments-db
@@ -96,3 +109,4 @@ volumes:
   pgdata:
   pgdata_replica:
   pgdata_payments:
+  broker-data:

@@ -17,6 +17,7 @@ from hotel_booking.notifications import NotificationCounts
 from hotel_booking.read_routing import read_routing_scope
 from hotel_booking.reservations import BookingService, DateRange, Guest
 from hotel_booking.rooms import Room
+from hotel_booking.version_vector import ClashRecord, InMemoryClashStore, compare_vectors
 
 READ_YOUR_WRITES_COOKIE = "read_your_writes"
 READ_YOUR_WRITES_WINDOW_SECONDS = 5
@@ -28,6 +29,11 @@ class ReserveRequest(BaseModel):
     room_number: str
     check_in: date
     check_out: date
+
+
+class SpecialRequestEdit(BaseModel):
+    special_request: str
+    vector: dict[str, int]
 
 
 @dataclass
@@ -65,6 +71,7 @@ def create_app(
     on_shutdown: Callable[[], None] | None = None,
     openapi_path: Path | None = None,
     clock: Callable[[], float] = time.time,
+    clash_store: InMemoryClashStore | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -168,7 +175,7 @@ def create_app(
     def get_reservation(
         reservation_id: str,
         ryw_cookie: str | None = Cookie(default=None, alias=READ_YOUR_WRITES_COOKIE),
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         use_primary = _should_read_primary(ryw_cookie, clock())
         with read_routing_scope(use_primary):
             reservation = service.get_reservation(reservation_id)
@@ -182,6 +189,40 @@ def create_app(
             "check_in": reservation.stay.check_in.isoformat(),
             "check_out": reservation.stay.check_out.isoformat(),
             "status": reservation.status.value,
+            "special_request": reservation.special_request,
+            "version_vector": reservation.version_vector,
+        }
+
+    @app.patch("/reservations/{reservation_id}/request")
+    def update_special_request(reservation_id: str, body: SpecialRequestEdit) -> dict[str, object]:
+        with read_routing_scope(True):
+            reservation = service.get_reservation(reservation_id)
+        if reservation is None:
+            raise HTTPException(status_code=404, detail="NotFound")
+
+        relation = compare_vectors(body.vector, reservation.version_vector)
+        if relation == "stale":
+            raise HTTPException(status_code=409, detail="StaleEdit")
+        if relation == "clash":
+            if clash_store is not None:
+                clash_store.record(
+                    ClashRecord(
+                        reservation_id=reservation.id,
+                        incoming_request=body.special_request,
+                        incoming_vector=dict(body.vector),
+                        existing_request=reservation.special_request,
+                        existing_vector=dict(reservation.version_vector),
+                    )
+                )
+            raise HTTPException(status_code=409, detail="ConcurrentEditClash")
+
+        reservation.special_request = body.special_request
+        reservation.version_vector = dict(body.vector)
+        service.store.save(reservation)
+        return {
+            "status": "accepted",
+            "special_request": reservation.special_request,
+            "version_vector": reservation.version_vector,
         }
 
     @app.delete("/reservations/{reservation_id}", status_code=204)
