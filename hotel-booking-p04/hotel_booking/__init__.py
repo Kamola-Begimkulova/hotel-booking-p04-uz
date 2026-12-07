@@ -1,1 +1,1 @@
-"""P04 - Mehmonxona bron qilish: dizayni yaxshilangan versiya (xulq-atvor P03 bilan bir xil)."""
+"""P06 - Mehmonxona bron qilish: modulli monolit (Rooms, Reservations, Payments, Notifications)."""

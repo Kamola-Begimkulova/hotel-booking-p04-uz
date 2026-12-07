@@ -1,9 +1,12 @@
-"""Domen: ma'lumot va qoidalar. Boshqa fayllarga bog'liq emas."""
+"""Reservations domeni: ma'lumotlar, qoidalar va ombor shartnomasi."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
+from typing import Protocol
+
+from hotel_booking.rooms import Room
 
 
 # Yashash muddati: kirish kuni kiradi, chiqish kuni kirmaydi (yarim ochiq oraliq).
@@ -15,6 +18,9 @@ class DateRange:
     def is_valid(self) -> bool:
         return self.check_out > self.check_in
 
+    def nights(self) -> int:
+        return max(0, (self.check_out - self.check_in).days)
+
     # Ikki muddat kamida bitta tunni baham ko'rsa, ular kesishadi.
     def overlaps(self, other: DateRange) -> bool:
         return self.check_in < other.check_out and other.check_in < self.check_out
@@ -24,12 +30,6 @@ class DateRange:
 class Guest:
     name: str
     email: str
-
-
-@dataclass(frozen=True)
-class Room:
-    number: str
-    type: str
 
 
 class ReservationStatus(Enum):
@@ -63,3 +63,12 @@ class BookingResult:
 
     def __str__(self) -> str:
         return self.outcome if self.reservation_id is None else f"{self.outcome} {self.reservation_id}"
+
+
+# Ombor shartnomasi: BookingService faqat shu interfeysni biladi.
+class ReservationRepository(Protocol):
+    def count(self) -> int: ...
+    def has_overlap(self, room: Room, stay: DateRange) -> bool: ...
+    def save(self, reservation: Reservation) -> None: ...
+    def find(self, reservation_id: str) -> Reservation | None: ...
+    def count_confirmed(self, room: Room, stay: DateRange) -> int: ...

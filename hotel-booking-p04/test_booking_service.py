@@ -1,15 +1,17 @@
-"""P04 testlari. Ishga tushirish: python -m unittest -v
+"""P06 testlari (P04 dagi 8 ta xulq-atvor testi, modulli importlarga moslashtirilgan).
 
-1-6: P03 xulq-atvorini qulflaydi (refaktordan oldin ham, keyin ham o'tishi kerak).
-7-8: 7-qadam - soxta jo'natuvchi (R6) va BookingService'ga tegmasdan SMS qo'shish.
+Ishga tushirish: python -m unittest -v
 """
 import unittest
 from datetime import date
 
-from hotel_booking.booking import BookingService
-from hotel_booking.domain import DateRange, Guest, ReservationStatus, Room
-from hotel_booking.notifications import CompositeNotifier, EmailSender, SmsSender
-from hotel_booking.stores import InMemoryReservationStore
+from hotel_booking.notifications import ConfirmationMessage
+from hotel_booking.notifications.internal import CompositeNotifier, EmailSender, SmsSender
+from hotel_booking.payments.internal import SimulatedPaymentGateway
+from hotel_booking.reservations import BookingService, DateRange, Guest, ReservationStatus
+from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.rooms import Room
+from hotel_booking.rooms.internal import InMemoryRoomCatalog
 
 R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
@@ -25,25 +27,27 @@ def nov(check_in, check_out):
 class FailingSender:
     """Soxta jo'natuvchi: har doim xato beradi."""
 
-    def send_confirmation(self, reservation):
+    def send_confirmation(self, message: ConfirmationMessage):
         raise RuntimeError("pochta serveri ishlamayapti")
 
 
 class RecordingSender:
-    """Soxta jo'natuvchi: qaysi bronlar haqida xabar berilganini eslab qoladi."""
+    """Soxta jo'natuvchi: qaysi tasdiq xabarlari yuborilganini eslab qoladi."""
 
     def __init__(self):
-        self.reservations = []
+        self.messages: list[ConfirmationMessage] = []
 
-    def send_confirmation(self, reservation):
-        self.reservations.append(reservation)
+    def send_confirmation(self, message: ConfirmationMessage):
+        self.messages.append(message)
 
 
 class BookingServiceTests(unittest.TestCase):
     def setUp(self):
+        self.rooms = InMemoryRoomCatalog([R7, R8])
         self.store = InMemoryReservationStore()
         self.email = EmailSender()
-        self.service = BookingService([R7, R8], self.store, self.email)
+        self.payments = SimulatedPaymentGateway()
+        self.service = BookingService(self.rooms, self.store, self.email, payments=self.payments)
 
     # 1 - R1
     def test_all_rooms_free_when_nothing_booked(self):
@@ -82,7 +86,7 @@ class BookingServiceTests(unittest.TestCase):
     # 7 - R6: xato bergan jo'natuvchi bronni yo'qotmaydi
     def test_failing_sender_never_loses_a_booking(self):
         notifier = CompositeNotifier(FailingSender())
-        service = BookingService([R7, R8], self.store, notifier)
+        service = BookingService(self.rooms, self.store, notifier, payments=self.payments)
         result = service.reserve(MADINA, R7, nov(12, 14))
         self.assertEqual(str(result), "Accepted R101")
         self.assertEqual(self.store.find("R101").status, ReservationStatus.CONFIRMED)
@@ -91,10 +95,15 @@ class BookingServiceTests(unittest.TestCase):
     # 8 - SMS BookingService'ga tegmasdan qo'shiladi
     def test_sms_is_added_without_touching_booking_service(self):
         sms, recorder = SmsSender(), RecordingSender()
-        service = BookingService([R7, R8], self.store, CompositeNotifier(self.email, sms, recorder))
+        service = BookingService(
+            self.rooms,
+            self.store,
+            CompositeNotifier(self.email, sms, recorder),
+            payments=self.payments,
+        )
         service.reserve(MADINA, R7, nov(12, 14))
         self.assertEqual((self.email.sent, sms.sent), (1, 1))
-        self.assertEqual(recorder.reservations[0].id, "R101")
+        self.assertEqual(recorder.messages[0].reservation_id, "R101")
 
 
 if __name__ == "__main__":

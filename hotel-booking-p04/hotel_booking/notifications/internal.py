@@ -1,14 +1,7 @@
-"""Xabarnomalar: BookingService faqat Notifier ni biladi, xat yoki SMS ni emas."""
+"""Notifications modulining ichki kodi: Email, SMS va CompositeNotifier."""
 from __future__ import annotations
 
-from typing import Protocol
-
-from .domain import Reservation
-
-
-# Interfeys: bitta vazifa - bron tasdiqlanganini bildirish.
-class Notifier(Protocol):
-    def send_confirmation(self, reservation: Reservation) -> None: ...
+from . import ConfirmationMessage, Notifier
 
 
 # Simulyatsiya: hech narsa yubormaydi va tarmoq kerak emas.
@@ -16,16 +9,16 @@ class EmailSender:
     def __init__(self) -> None:
         self.sent = 0
 
-    def send_confirmation(self, reservation: Reservation) -> None:
+    def send_confirmation(self, message: ConfirmationMessage) -> None:
         self.sent += 1
 
 
-# Simulyatsiya: SMS ham yubormaydi. BookingService'ga tegmasdan qo'shildi (7-qadam).
+# Simulyatsiya: SMS ham yubormaydi.
 class SmsSender:
     def __init__(self) -> None:
         self.sent = 0
 
-    def send_confirmation(self, reservation: Reservation) -> None:
+    def send_confirmation(self, message: ConfirmationMessage) -> None:
         self.sent += 1
 
 
@@ -35,9 +28,9 @@ class CompositeNotifier:
         self.senders = senders
         self.failures: list[Exception] = []
 
-    def send_confirmation(self, reservation: Reservation) -> None:
+    def send_confirmation(self, message: ConfirmationMessage) -> None:
         for sender in self.senders:
             try:
-                sender.send_confirmation(reservation)
+                sender.send_confirmation(message)
             except Exception as error:  # xatoni yo'qotmaymiz, saqlab qo'yamiz
                 self.failures.append(error)

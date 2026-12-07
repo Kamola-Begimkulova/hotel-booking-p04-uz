@@ -89,3 +89,28 @@ Mantiq (reserve, cancel, find_free_rooms) bir qatorga ham o'zgarmadi.
 
 
 # P06 design notes
+
+## 1-qadam - Xulq-atvorni qulflash
+P04 dagi 8 ta test (`python -m unittest -v`), 9 qatorli demo (`python main.py`) va `--race` (`python main.py --race`) ishga tushirildi — hammasi P04 bilan bir xil natija berdi.
+
+## 2-4-qadamlar - To'rtta modul va shartnomalar
+`docs/contexts.md` asosida to'rtta modul ajratildi:
+- `rooms`: `Room`, `RoomInfo`, `RoomCatalog` (public); `InMemoryRoomCatalog` (`internal.py`).
+- `notifications`: `ConfirmationMessage`, `Notifier` (public); `EmailSender`, `SmsSender`, `CompositeNotifier` (`internal.py`). `Reservation` sinfi o'rniga faqat `ConfirmationMessage` DTO ishlatiladi.
+- `payments`: `PaymentRequest`, `PaymentResult`, `PaymentGateway` (public); `SimulatedPaymentGateway` (`internal.py`, 30% depozit).
+- `reservations`: `BookingService`, `BookingResult`, `DateRange`, `Guest`, `Reservation`, `ReservationRepository`, `ReservationStatus` (public); `InMemoryReservationStore` (`internal.py`).
+
+## 5-qadam - Ulash (Wiring)
+Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (hamda testlar uchun `test_booking_service.py`).
+
+## 6-7-qadamlar - Arxitektura testlari va ataylab buzish
+`pyproject.toml` da `import-linter` uchun 3 ta chegara kontrakti yozildi (`No module imports internal code`, `Supporting modules do not depend on Reservations`, `Rooms, Payments, and Notifications are independent`).
+7-qadamda `reservations/booking.py` ga vaqtincha `from hotel_booking.notifications.internal import EmailSender` qo'shilganda `lint-imports` `Contracts: 2 kept, 1 broken` bilan xato berdi (`hotel_booking.reservations.booking -> hotel_booking.notifications.internal (l.7)`). Olib tashlangandan keyin `Contracts: 3 kept, 0 broken` holatiga qaytdi.
+
+## 8-qadam - Tekshiruv ro'yxati
+- [x] `python -m unittest -v` — 8 ta test yashil
+- [x] `python main.py` — P04 bilan bir xil 9 qator
+- [x] `python main.py --race` — musobaqa xatosi hali mavjud (`2` ta tasdiqlangan bron)
+- [x] `lint-imports` — 3 ta kontrakt o'tadi (`3 kept, 0 broken`)
+- [x] `docs/adr-001-modular-monolith.md` yozildi
+- [x] `docs/diagrams.drawio` ga `"Modules"` sahifasi qo'shildi

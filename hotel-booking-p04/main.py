@@ -1,5 +1,6 @@
-"""P04 - ishga tushirish fayli.
+"""P06 - ishga tushirish va ulash (wiring) fayli.
 
+Ilovada ichki (internal) sinflarni import qiladigan yagona fayl shu.
 python main.py          -> oddiy demo
 python main.py --race   -> ikki mehmon bir vaqtda bitta xonani bron qiladi
 """
@@ -10,10 +11,12 @@ import threading
 import time
 from datetime import date
 
-from hotel_booking.booking import BookingService
-from hotel_booking.domain import BookingResult, DateRange, Guest, Room
-from hotel_booking.notifications import EmailSender
-from hotel_booking.stores import InMemoryReservationStore
+from hotel_booking.notifications.internal import EmailSender
+from hotel_booking.payments.internal import SimulatedPaymentGateway
+from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
+from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.rooms import Room
+from hotel_booking.rooms.internal import InMemoryRoomCatalog
 
 R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
@@ -31,9 +34,11 @@ def names(rooms: list[Room]) -> str:
 
 
 def run_demo() -> None:
+    rooms = InMemoryRoomCatalog([R7, R8])
     store = InMemoryReservationStore()
     email = EmailSender()
-    service = BookingService([R7, R8], store, email)
+    payments = SimulatedPaymentGateway()
+    service = BookingService(rooms, store, email, payments=payments)
 
     print(f"Bo'sh xonalar 12-14 noy: {names(service.find_free_rooms(nov(12, 14)))}")
     print(f"Madina bron qiladi R7 12-14 noy: {service.reserve(MADINA, R7, nov(12, 14))}")
@@ -47,9 +52,10 @@ def run_demo() -> None:
 
 
 def run_race() -> None:
+    rooms = InMemoryRoomCatalog([R7, R8])
     store = InMemoryReservationStore()
     # Endi har bir so'rov tekshirish bilan saqlash orasida yarim soniya kutadi.
-    service = BookingService([R7, R8], store, EmailSender(), slow_step_seconds=0.5)
+    service = BookingService(rooms, store, EmailSender(), slow_step_seconds=0.5)
     stay = nov(12, 14)
     results: dict[str, BookingResult] = {}
 
