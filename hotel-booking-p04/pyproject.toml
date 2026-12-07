@@ -9,6 +9,7 @@ source_modules = [
     "hotel_booking.api_cache",
     "hotel_booking.read_routing",
     "hotel_booking.retry",
+    "hotel_booking.two_phase",
     "hotel_booking.rooms",
     "hotel_booking.reservations",
     "hotel_booking.payments",

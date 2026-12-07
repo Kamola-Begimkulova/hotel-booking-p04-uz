@@ -149,6 +149,8 @@ def create_app(
             raise HTTPException(status_code=409, detail="Unavailable")
         if result.outcome == "IdempotencyConflict":
             raise HTTPException(status_code=422, detail="IdempotencyKeyReused")
+        if result.outcome == "PaymentFailed":
+            raise HTTPException(status_code=402, detail="PaymentFailed")
         if result.outcome != "Accepted":
             raise HTTPException(status_code=400, detail=result.outcome)
         if cache is not None:

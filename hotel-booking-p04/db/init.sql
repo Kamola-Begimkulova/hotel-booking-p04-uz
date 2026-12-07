@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS decisions (
+    tx_id TEXT PRIMARY KEY,
+    decision TEXT NOT NULL CHECK (decision IN ('COMMIT', 'ABORT')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 INSERT INTO rooms (number, room_type, nightly_rate, in_service)
 VALUES
     ('R7', 'Standard', 100, TRUE),

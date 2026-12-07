@@ -203,3 +203,17 @@ Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (ham
 - `test_api.py` ga 4 ta P12 testi qo'shildi (jami 26 ta test: `OK`).
 - `lint-imports`: `Contracts: 3 kept, 0 broken.`
 - `docs/replica-lag.md` va `docs/adr-006-read-replica.md` yozildi.
+
+
+# P12b design notes
+
+## 1-3-qadamlar - Payments bazasi va 2PC koordinator
+- `db/payments.sql` (`accounts`, `payments`), `db/init.sql` (`decisions`) va `docker-compose.yml` (`payments-db` port `5434`, `max_prepared_transactions=64`) qo'shildi.
+- `hotel_booking/two_phase.py` (`TwoPhaseCoordinator`, `PostgresDecisionLog`, `InMemoryDecisionLog`) yaratildi.
+- `payments/internal.py` (`InMemoryPaymentAccountStore`, `PostgresTwoPhasePaymentParticipant`) va `reservations/internal.py` (`participant`) 2PC ga moslandi.
+- `BookingService` va `main.py` 2PC koordinatoriga ulandi (`120 EUR / kecha` depozit); `api.py` `PaymentFailed` uchun `402` qaytaradi.
+
+## 4-6-qadamlar - O'lchov, testlar va ADR-007
+- `test_api.py` ga 4 ta 2PC testi qo'shildi (jami 30 ta test: `OK`).
+- `lint-imports`: `Contracts: 3 kept, 0 broken.`
+- `docs/two-databases.md`, `docs/two-phase-cost.md` va `docs/adr-007-two-phase-commit.md` yozildi.

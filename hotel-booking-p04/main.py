@@ -17,12 +17,17 @@ import uvicorn
 from hotel_booking.api import create_app
 from hotel_booking.api_cache import AvailabilityCache, InMemoryAvailabilityCache, RedisAvailabilityCache
 from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, SlowEmailSender
-from hotel_booking.payments.internal import SimulatedPaymentGateway
+from hotel_booking.payments.internal import (
+    InMemoryPaymentAccountStore,
+    PostgresTwoPhasePaymentParticipant,
+    SimulatedPaymentGateway,
+)
 from hotel_booking.read_routing import RoutingReservationRepository
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationRepository
 from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
 from hotel_booking.rooms import Room, RoomCatalog, RoomInfo
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
+from hotel_booking.two_phase import InMemoryDecisionLog, PostgresDecisionLog, TwoPhaseCoordinator
 
 R7 = Room("R7", "Standard", nightly_rate=100)
 R8 = Room("R8", "Deluxe", nightly_rate=150)
@@ -31,6 +36,7 @@ OTABEK = Guest("Otabek", "otabek@example.com")
 NILUFAR = Guest("Nilufar", "nilufar@example.com")
 DEFAULT_DSN = "postgresql://hotel:hotel_password@localhost:5432/hotel_booking"
 DEFAULT_REPLICA_DSN = "postgresql://hotel:hotel_password@localhost:5433/hotel_booking"
+DEFAULT_PAYMENTS_DSN = "postgresql://payments:payments_password@localhost:5434/payments"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
 
@@ -100,18 +106,48 @@ def names(rooms: list[Room]) -> str:
 
 def build_web_app():
     counter = QueryCounter()
+    use_2pc = os.getenv("HOTEL_USE_2PC", "1") == "1"
+    two_phase_commit = None
+
     if os.getenv("USE_IN_MEMORY") == "1":
         raw_rooms: RoomCatalog = InMemoryRoomCatalog([R7, R8])
         shared_store = InMemoryReservationStore()
         raw_store: ReservationRepository = RoutingReservationRepository(shared_store, shared_store)
+        if use_2pc:
+            accounts = InMemoryPaymentAccountStore()
+            coordinator = TwoPhaseCoordinator(InMemoryDecisionLog())
+
+            def two_phase_commit(res: Reservation, deposit: int, key: str | None, req_hash: str | None) -> None:
+                tx_id = f"tx-{res.id}"
+                coordinator.execute(
+                    tx_id,
+                    [
+                        accounts.participant(res.id, res.guest.name, deposit),
+                        shared_store.participant(res, key, req_hash),
+                    ],
+                )
     else:
         dsn = os.getenv("DATABASE_URL", DEFAULT_DSN)
         replica_dsn = os.getenv("REPLICA_DATABASE_URL", DEFAULT_REPLICA_DSN)
+        payments_dsn = os.getenv("PAYMENTS_DATABASE_URL", DEFAULT_PAYMENTS_DSN)
         raw_rooms = PostgresRoomCatalog(dsn)
+        primary_store = PostgresReservationStore(dsn)
         raw_store = RoutingReservationRepository(
-            PostgresReservationStore(dsn),
+            primary_store,
             PostgresReservationStore(replica_dsn),
         )
+        if use_2pc:
+            coordinator = TwoPhaseCoordinator(PostgresDecisionLog(dsn))
+
+            def two_phase_commit(res: Reservation, deposit: int, key: str | None, req_hash: str | None) -> None:
+                tx_id = f"tx-{res.id}"
+                coordinator.execute(
+                    tx_id,
+                    [
+                        PostgresTwoPhasePaymentParticipant(payments_dsn, res.id, res.guest.name, deposit),
+                        primary_store.participant(res, key, req_hash),
+                    ],
+                )
 
     rooms = CountingRoomCatalog(raw_rooms, counter)
     store = CountingReservationStore(raw_store, counter)
@@ -127,6 +163,7 @@ def build_web_app():
         notifier,
         payments=SimulatedPaymentGateway(),
         slow_step_seconds=slow_step,
+        two_phase_commit=two_phase_commit,
     )
 
     cache: AvailabilityCache | None

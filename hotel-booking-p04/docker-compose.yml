@@ -11,6 +11,8 @@ services:
       - "-c"
       - "max_replication_slots=4"
       - "-c"
+      - "max_prepared_transactions=64"
+      - "-c"
       - "hba_file=/etc/postgresql/pg_hba.conf"
     environment:
       POSTGRES_USER: hotel
@@ -68,6 +70,29 @@ services:
       timeout: 5s
       retries: 10
 
+  payments-db:
+    image: postgres:18
+    container_name: hotel-booking-payments-db
+    command:
+      - "postgres"
+      - "-c"
+      - "max_prepared_transactions=64"
+    environment:
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments_password
+      POSTGRES_DB: payments
+    ports:
+      - "5434:5432"
+    volumes:
+      - pgdata_payments:/var/lib/postgresql
+      - ./db/payments.sql:/docker-entrypoint-initdb.d/payments.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments -d payments"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   pgdata:
   pgdata_replica:
+  pgdata_payments:

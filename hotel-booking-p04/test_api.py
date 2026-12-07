@@ -9,13 +9,14 @@ from fastapi.testclient import TestClient
 from hotel_booking.api import create_app
 from hotel_booking.api_cache import InMemoryAvailabilityCache
 from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, SlowEmailSender
-from hotel_booking.payments.internal import SimulatedPaymentGateway
+from hotel_booking.payments.internal import InMemoryPaymentAccountStore, SimulatedPaymentGateway
 from hotel_booking.read_routing import RoutingReservationRepository
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.retry import retry_with_jitter
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog
+from hotel_booking.two_phase import CoordinatorCrashError, InMemoryDecisionLog, TwoPhaseCoordinator
 
 R7 = Room("R7", "Standard", nightly_rate=100)
 R8 = Room("R8", "Deluxe", nightly_rate=150)
@@ -409,6 +410,140 @@ class ApiTests(unittest.TestCase):
     def test_get_unknown_reservation_returns_404(self):
         res = self.client.get("/reservations/R999")
         self.assertEqual(res.status_code, 404)
+
+    # 19 - P12b: 2PC ikkala bazaga ham yozadi (bron + 240 EUR depozit + COMMIT qarori)
+    def test_two_phase_commits_both_booking_and_deposit(self):
+        store = InMemoryReservationStore()
+        accounts = InMemoryPaymentAccountStore({"Madina": 1000})
+        decisions = InMemoryDecisionLog()
+        coordinator = TwoPhaseCoordinator(decisions)
+
+        def commit_both(res: Reservation, deposit: int, key: str | None, req_hash: str | None) -> None:
+            coordinator.execute(
+                f"tx-{res.id}",
+                [accounts.participant(res.id, res.guest.name, deposit), store.participant(res, key, req_hash)],
+            )
+
+        service = BookingService(InMemoryRoomCatalog([R7, R8]), store, EmailSender(), two_phase_commit=commit_both)
+        client = TestClient(create_app(service))
+
+        res = client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(store.count(), 1)
+        self.assertEqual(accounts.balance_of("Madina"), 760)
+        self.assertEqual(decisions.get("tx-R101"), "COMMIT")
+
+    # 20 - P12b: pul yetarli bo'lmasa 2PC ikkalasini ham bekor qiladi (neither)
+    def test_two_phase_rolls_back_both_when_payment_fails(self):
+        store = InMemoryReservationStore()
+        accounts = InMemoryPaymentAccountStore({"Madina": 100})  # 240 dan kam
+        decisions = InMemoryDecisionLog()
+        coordinator = TwoPhaseCoordinator(decisions)
+
+        def commit_both(res: Reservation, deposit: int, key: str | None, req_hash: str | None) -> None:
+            coordinator.execute(
+                f"tx-{res.id}",
+                [accounts.participant(res.id, res.guest.name, deposit), store.participant(res, key, req_hash)],
+            )
+
+        service = BookingService(InMemoryRoomCatalog([R7, R8]), store, EmailSender(), two_phase_commit=commit_both)
+        client = TestClient(create_app(service))
+
+        res = client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        self.assertEqual(res.status_code, 402)
+        self.assertEqual(store.count(), 0)
+        self.assertEqual(accounts.balance_of("Madina"), 100)
+        self.assertEqual(decisions.get("tx-R101"), "ABORT")
+
+    # 21 - P12b: xona band bo'lsa 2PC to'lovni ham qaytaradi (pul yechilmaydi)
+    def test_two_phase_rolls_back_payment_when_room_overlaps(self):
+        store = InMemoryReservationStore()
+        accounts = InMemoryPaymentAccountStore({"Madina": 1000, "Otabek": 1000})
+        decisions = InMemoryDecisionLog()
+        coordinator = TwoPhaseCoordinator(decisions)
+
+        def commit_both(res: Reservation, deposit: int, key: str | None, req_hash: str | None) -> None:
+            coordinator.execute(
+                f"tx-{res.id}",
+                [accounts.participant(res.id, res.guest.name, deposit), store.participant(res, key, req_hash)],
+            )
+
+        service = BookingService(
+            InMemoryRoomCatalog([R7, R8]),
+            store,
+            EmailSender(),
+            slow_step_seconds=0.1,
+            two_phase_commit=commit_both,
+        )
+        client = TestClient(create_app(service))
+
+        def book(name: str, email: str) -> int:
+            return client.post(
+                "/reservations",
+                json={
+                    "guest_name": name,
+                    "guest_email": email,
+                    "room_number": "R7",
+                    "check_in": "2026-11-12",
+                    "check_out": "2026-11-14",
+                },
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(book, "Madina", "madina@example.com")
+            f2 = pool.submit(book, "Otabek", "otabek@example.com")
+            statuses = sorted([f1.result(), f2.result()])
+
+        self.assertEqual(statuses, [201, 409])
+        self.assertIn("COMMIT", decisions.decisions.values())
+        self.assertIn("ABORT", decisions.decisions.values())
+        self.assertEqual(accounts.balance_of("Madina") + accounts.balance_of("Otabek"), 1760)
+
+    # 22 - P12b: 1-faza va 2-faza orasida qulash (stuck prepared) va qo'lda yakunlash
+    def test_two_phase_crash_between_phases_leaves_prepared_pending(self):
+        store = InMemoryReservationStore()
+        accounts = InMemoryPaymentAccountStore({"Madina": 1000})
+        decisions = InMemoryDecisionLog()
+        coordinator = TwoPhaseCoordinator(decisions, fail_after_prepare=True)
+
+        p_pay = accounts.participant("R101", "Madina", 240)
+        p_res = store.participant(
+            Reservation("R101", Guest("Madina", "madina@example.com"), R7, DateRange(date(2026, 11, 12), date(2026, 11, 14)))
+        )
+
+        with self.assertRaises(CoordinatorCrashError):
+            coordinator.execute("tx-R101", [p_pay, p_res])
+
+        # Ikkala ishtirokchi ham prepared holatda, lekin hech biri commit bo'lmagan
+        self.assertTrue(accounts.has_prepared("tx-R101"))
+        self.assertTrue(store.has_prepared("tx-R101"))
+        self.assertIsNone(decisions.get("tx-R101"))
+        self.assertEqual(store.count(), 0)
+        self.assertEqual(accounts.balance_of("Madina"), 1000)
+
+        # Qo'lda ROLLBACK PREPARED bilan tozalash
+        p_pay.rollback_prepared("tx-R101")
+        p_res.rollback_prepared("tx-R101")
+        self.assertFalse(accounts.has_prepared("tx-R101"))
+        self.assertFalse(store.has_prepared("tx-R101"))
 
 
 if __name__ == "__main__":

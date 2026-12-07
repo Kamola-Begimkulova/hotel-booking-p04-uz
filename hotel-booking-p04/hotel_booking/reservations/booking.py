@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from typing import Callable
 
 from hotel_booking.notifications import ConfirmationMessage, Notifier
 from hotel_booking.payments import PaymentGateway, PaymentRequest
@@ -32,12 +33,14 @@ class BookingService:
         notifier: Notifier,
         payments: PaymentGateway | None = None,
         slow_step_seconds: float = 0,
+        two_phase_commit: Callable[[Reservation, int, str | None, str | None], None] | None = None,
     ) -> None:
         self.rooms = rooms
         self.store = store
         self.notifier = notifier
         self.payments = payments
         self.slow_step_seconds = slow_step_seconds
+        self.two_phase_commit = two_phase_commit
 
     def find_free_rooms(self, stay: DateRange) -> list[Room]:
         return [room for room in self.rooms.all_rooms() if not self.store.has_overlap(room, stay)]
@@ -62,24 +65,37 @@ class BookingService:
 
         booked_room = Room(room.number, room_info.room_type, room_info.nightly_rate, room_info.in_service)
         reservation = Reservation(self.store.next_reservation_id(), guest, booked_room, stay)
-        if self.payments is not None:
-            total_amount = stay.nights() * room_info.nightly_rate
-            payment = self.payments.charge_deposit(PaymentRequest(reservation.id, guest.name, total_amount))
-            if not payment.paid:
-                return BookingResult("PaymentFailed")
 
-        try:
-            if idempotency_key is not None:
-                req_hash = compute_request_hash(guest, room, stay)
-                saved_id = self.store.save_idempotent(reservation, idempotency_key, req_hash)
-                if saved_id != reservation.id:
-                    return BookingResult("Accepted", saved_id)
-            else:
-                self.store.save(reservation)
-        except IdempotencyConflict:
-            return BookingResult("IdempotencyConflict")
-        except OverlapRejected:
-            return BookingResult("Unavailable")
+        if self.two_phase_commit is not None:
+            deposit = stay.nights() * 120
+            req_hash = compute_request_hash(guest, room, stay) if idempotency_key is not None else None
+            try:
+                self.two_phase_commit(reservation, deposit, idempotency_key, req_hash)
+            except IdempotencyConflict:
+                return BookingResult("IdempotencyConflict")
+            except OverlapRejected:
+                return BookingResult("Unavailable")
+            except Exception:
+                return BookingResult("PaymentFailed")
+        else:
+            if self.payments is not None:
+                total_amount = stay.nights() * room_info.nightly_rate
+                payment = self.payments.charge_deposit(PaymentRequest(reservation.id, guest.name, total_amount))
+                if not payment.paid:
+                    return BookingResult("PaymentFailed")
+
+            try:
+                if idempotency_key is not None:
+                    req_hash = compute_request_hash(guest, room, stay)
+                    saved_id = self.store.save_idempotent(reservation, idempotency_key, req_hash)
+                    if saved_id != reservation.id:
+                        return BookingResult("Accepted", saved_id)
+                else:
+                    self.store.save(reservation)
+            except IdempotencyConflict:
+                return BookingResult("IdempotencyConflict")
+            except OverlapRejected:
+                return BookingResult("Unavailable")
 
         self.notifier.send_confirmation(
             ConfirmationMessage(

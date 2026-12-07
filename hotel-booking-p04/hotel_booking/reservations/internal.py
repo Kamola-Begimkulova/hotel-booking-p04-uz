@@ -6,6 +6,7 @@ import threading
 import psycopg2
 
 from hotel_booking.rooms import Room
+from hotel_booking.two_phase import TwoPhaseParticipant
 
 from .domain import DateRange, Guest, IdempotencyConflict, OverlapRejected, Reservation, ReservationStatus
 
@@ -14,8 +15,54 @@ class InMemoryReservationStore:
     def __init__(self) -> None:
         self._rows: list[Reservation] = []
         self._idempotency: dict[str, tuple[str, str]] = {}  # key -> (request_hash, reservation_id)
+        self._staged: dict[str, tuple[Reservation, str | None, str | None]] = {}
         self._lock = threading.Lock()
         self._next_id = 101
+
+    def has_prepared(self, tx_id: str) -> bool:
+        with self._lock:
+            return tx_id in self._staged
+
+    def participant(
+        self,
+        reservation: Reservation,
+        idempotency_key: str | None = None,
+        request_hash: str | None = None,
+    ) -> TwoPhaseParticipant:
+        store = self
+
+        class _Participant:
+            def prepare(self, tx_id: str) -> None:
+                with store._lock:
+                    if idempotency_key is not None and idempotency_key in store._idempotency:
+                        stored_hash, _ = store._idempotency[idempotency_key]
+                        if stored_hash != request_hash:
+                            raise IdempotencyConflict("Idempotency-Key boshqa so'rov uchun qayta ishlatilgan")
+                    if reservation.status == ReservationStatus.CONFIRMED:
+                        if any(row.blocks(reservation.room, reservation.stay) for row in store._rows):
+                            raise OverlapRejected("Xona bu kechalar uchun allaqachon band")
+                        if any(
+                            staged_res.blocks(reservation.room, reservation.stay)
+                            for staged_res, _, _ in store._staged.values()
+                        ):
+                            raise OverlapRejected("Xona tayyorlanayotgan bron bilan kesishadi")
+                    store._staged[tx_id] = (reservation, idempotency_key, request_hash)
+
+            def commit_prepared(self, tx_id: str) -> None:
+                with store._lock:
+                    item = store._staged.pop(tx_id, None)
+                    if item is None:
+                        return
+                    res, key, req_hash = item
+                    if key is not None and req_hash is not None:
+                        store._idempotency[key] = (req_hash, res.id)
+                    store._rows.append(res)
+
+            def rollback_prepared(self, tx_id: str) -> None:
+                with store._lock:
+                    store._staged.pop(tx_id, None)
+
+        return _Participant()
 
     def next_reservation_id(self) -> str:
         with self._lock:
@@ -192,3 +239,72 @@ class PostgresReservationStore:
                     (room.number, stay.check_out, stay.check_in),
                 )
                 return int(cur.fetchone()[0])
+
+    def participant(
+        self,
+        reservation: Reservation,
+        idempotency_key: str | None = None,
+        request_hash: str | None = None,
+    ) -> TwoPhaseParticipant:
+        dsn = self._dsn
+
+        class _PgParticipant:
+            def prepare(self, tx_id: str) -> None:
+                conn = psycopg2.connect(dsn)
+                try:
+                    conn.autocommit = False
+                    with conn.cursor() as cur:
+                        if idempotency_key is not None and request_hash is not None:
+                            cur.execute(
+                                "INSERT INTO idempotency_keys (key, request_hash) VALUES (%s, %s)",
+                                (idempotency_key, request_hash),
+                            )
+                        cur.execute(
+                            "INSERT INTO reservations (id, guest_name, guest_email, room_number, check_in, check_out, status) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                            (
+                                reservation.id,
+                                reservation.guest.name,
+                                reservation.guest.email,
+                                reservation.room.number,
+                                reservation.stay.check_in,
+                                reservation.stay.check_out,
+                                reservation.status.value,
+                            ),
+                        )
+                        if idempotency_key is not None:
+                            cur.execute(
+                                "UPDATE idempotency_keys SET reservation_id = %s WHERE key = %s",
+                                (reservation.id, idempotency_key),
+                            )
+                        cur.execute("PREPARE TRANSACTION %s", (tx_id,))
+                except psycopg2.IntegrityError as err:
+                    conn.rollback()
+                    if getattr(err, "pgcode", None) == "23P01":
+                        raise OverlapRejected("PostgreSQL exclusion constraint rad etdi") from err
+                    raise
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    conn.close()
+
+            def commit_prepared(self, tx_id: str) -> None:
+                conn = psycopg2.connect(dsn)
+                try:
+                    conn.autocommit = True
+                    with conn.cursor() as cur:
+                        cur.execute("COMMIT PREPARED %s", (tx_id,))
+                finally:
+                    conn.close()
+
+            def rollback_prepared(self, tx_id: str) -> None:
+                conn = psycopg2.connect(dsn)
+                try:
+                    conn.autocommit = True
+                    with conn.cursor() as cur:
+                        cur.execute("ROLLBACK PREPARED %s", (tx_id,))
+                finally:
+                    conn.close()
+
+        return _PgParticipant()
