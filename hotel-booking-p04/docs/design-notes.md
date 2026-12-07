@@ -134,3 +134,16 @@ Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (ham
 - `Reservation.blocks` xona raqami (`room.number`) bo'yicha tekshirishga o'tkazildi va `BookingService.cancel` bekor qilingan holatni `store.save(reservation)` orqali bazaga yozadi.
 - `main.py` endi `http://127.0.0.1:5080` da FastAPI serverini ishga tushiradi (`--demo` va `--race` rejimlari saqlangan).
 - Natija: `python -m unittest -v` (12 ta test: 8 ta domen + 4 ta API) o'tdi, `lint-imports` (`3 kept, 0 broken`) o'tdi. (Eslatma: joriy kompyuterda Docker Desktop o'rnatilmagani uchun PostgreSQL konteyneri mahalliy ishga tushirilmadi; Docker Desktop yoqilgan muhitda `docker compose up -d` bilan to'g'ridan-to'g'ri ishlaydi).
+
+
+# P08 design notes
+
+## 1-4-qadamlar - O'lchov, Redis va Cache-aside
+- `hotel_booking/api_cache.py` da `AvailabilityCache` (`RedisAvailabilityCache` va testlar uchun `InMemoryAvailabilityCache`) yaratildi: kalit `availability:v{version}:{checkIn}:{checkOut}`, `TTL = 30 s`.
+- `hotel_booking/api.py` ga `GET /stats` (`searches`, `cache_hits`, `cache_misses`, `db_queries`) va `GET /rooms/free` uchun cache-aside qo'shildi.
+- `tools/measure.py` orqali 1000 ta qidiruv o'lchandi: keshsiz `3000` DB so'rov (`avg 1.25 ms`, `p95 1.83 ms`), kesh bilan `3` DB so'rov (`999` hit, `1` miss).
+
+## 5-8-qadamlar - Invalidatsiya, testlar va ADR-002
+- Muvaffaqiyatli `POST /reservations` (`201`) va `DELETE /reservations/{id}` (`204`) `availability:version` ni oshiradi (`bump_version()`).
+- `test_api.py` ga 2 ta kesh testi qo'shildi (jami 14 ta test: `OK`).
+- `docs/cache-experiment.md` va `docs/adr-002-cache-availability.md` yozildi.

@@ -112,3 +112,22 @@ paths:
           description: Bron bekor qilindi
         "404":
           description: Bron topilmadi yoki allaqachon bekor qilingan
+  /stats:
+    get:
+      summary: Qidiruv, kesh va DB so'rovlari statistikasi (P08)
+      responses:
+        "200":
+          description: Joriy hisoblagichlar
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  searches:
+                    type: integer
+                  cache_hits:
+                    type: integer
+                  cache_misses:
+                    type: integer
+                  db_queries:
+                    type: integer

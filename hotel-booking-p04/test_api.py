@@ -1,9 +1,10 @@
-"""P07 API testlari (FastAPI TestClient orqali). Ishga tushirish: python -m unittest -v"""
+"""P07 + P08 API testlari (FastAPI TestClient orqali). Ishga tushirish: python -m unittest -v"""
 import unittest
 
 from fastapi.testclient import TestClient
 
 from hotel_booking.api import create_app
+from hotel_booking.api_cache import InMemoryAvailabilityCache
 from hotel_booking.notifications.internal import EmailSender
 from hotel_booking.payments.internal import SimulatedPaymentGateway
 from hotel_booking.reservations import BookingService
@@ -20,7 +21,8 @@ class ApiTests(unittest.TestCase):
         rooms = InMemoryRoomCatalog([R7, R8])
         store = InMemoryReservationStore()
         service = BookingService(rooms, store, EmailSender(), payments=SimulatedPaymentGateway())
-        self.client = TestClient(create_app(service))
+        self.cache = InMemoryAvailabilityCache()
+        self.client = TestClient(create_app(service, cache=self.cache))
 
     # 1 - Qidiruv: 200 OK (va limit/after sahifalash)
     def test_search_free_rooms_returns_200(self):
@@ -95,6 +97,44 @@ class ApiTests(unittest.TestCase):
 
         again = self.client.delete(f"/reservations/{res_id}")
         self.assertEqual(again.status_code, 404)
+
+    # 5 - P08: takroriy qidiruvda kesh hit bo'ladi va /stats hisoblaydi
+    def test_cache_hits_on_repeated_search(self):
+        url = "/rooms/free?check_in=2026-11-12&check_out=2026-11-14"
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+        stats = self.client.get("/stats").json()
+        self.assertEqual(stats["searches"], 2)
+        self.assertEqual(stats["cache_misses"], 1)
+        self.assertEqual(stats["cache_hits"], 1)
+
+    # 6 - P08: bron qilish va bekor qilish keshni darhol yangilaydi (invalidatsiya)
+    def test_booking_and_cancel_invalidate_cache(self):
+        url = "/rooms/free?check_in=2026-11-12&check_out=2026-11-14"
+        before = [r["number"] for r in self.client.get(url).json()["rooms"]]
+        self.assertEqual(before, ["R7", "R8"])
+
+        booked = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        self.assertEqual(booked.status_code, 201)
+
+        after_book = [r["number"] for r in self.client.get(url).json()["rooms"]]
+        self.assertEqual(after_book, ["R8"])
+
+        cancelled = self.client.delete(f"/reservations/{booked.json()['id']}")
+        self.assertEqual(cancelled.status_code, 204)
+
+        after_cancel = [r["number"] for r in self.client.get(url).json()["rooms"]]
+        self.assertEqual(after_cancel, ["R7", "R8"])
 
 
 if __name__ == "__main__":

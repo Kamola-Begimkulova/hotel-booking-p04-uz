@@ -1,7 +1,6 @@
-"""P07 - ishga tushirish va ulash (wiring) fayli.
+"""P08 - ishga tushirish va ulash (wiring) fayli: PostgreSQL + Redis kesh + so'rov hisoblagichi.
 
-Ilovada ichki (internal) sinflarni import qiladigan yagona fayl shu.
-python main.py          -> http://localhost:5080 veb-ilova (PostgreSQL omborlari bilan)
+python main.py          -> http://127.0.0.1:5080 veb-ilova
 python main.py --demo   -> P06 9 qatorli demo
 python main.py --race   -> ikki mehmon bir vaqtda bitta xonani bron qiladi
 """
@@ -16,11 +15,12 @@ from datetime import date
 import uvicorn
 
 from hotel_booking.api import create_app
+from hotel_booking.api_cache import AvailabilityCache, InMemoryAvailabilityCache, RedisAvailabilityCache
 from hotel_booking.notifications.internal import EmailSender
 from hotel_booking.payments.internal import SimulatedPaymentGateway
-from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
+from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationRepository
 from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
-from hotel_booking.rooms import Room
+from hotel_booking.rooms import Room, RoomCatalog, RoomInfo
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
 
 R7 = Room("R7", "Standard", nightly_rate=100)
@@ -29,6 +29,55 @@ MADINA = Guest("Madina", "madina@example.com")
 OTABEK = Guest("Otabek", "otabek@example.com")
 NILUFAR = Guest("Nilufar", "nilufar@example.com")
 DEFAULT_DSN = "postgresql://hotel:hotel_password@localhost:5432/hotel_booking"
+DEFAULT_REDIS_URL = "redis://localhost:6379/0"
+
+
+class QueryCounter:
+    def __init__(self) -> None:
+        self.count = 0
+
+    def inc(self) -> None:
+        self.count += 1
+
+
+class CountingRoomCatalog:
+    def __init__(self, inner: RoomCatalog, counter: QueryCounter) -> None:
+        self._inner = inner
+        self._counter = counter
+
+    def all_rooms(self) -> list[Room]:
+        self._counter.inc()
+        return self._inner.all_rooms()
+
+    def check(self, room_number: str) -> RoomInfo:
+        self._counter.inc()
+        return self._inner.check(room_number)
+
+
+class CountingReservationStore:
+    def __init__(self, inner: ReservationRepository, counter: QueryCounter) -> None:
+        self._inner = inner
+        self._counter = counter
+
+    def count(self) -> int:
+        self._counter.inc()
+        return self._inner.count()
+
+    def has_overlap(self, room: Room, stay: DateRange) -> bool:
+        self._counter.inc()
+        return self._inner.has_overlap(room, stay)
+
+    def save(self, reservation: Reservation) -> None:
+        self._counter.inc()
+        self._inner.save(reservation)
+
+    def find(self, reservation_id: str) -> Reservation | None:
+        self._counter.inc()
+        return self._inner.find(reservation_id)
+
+    def count_confirmed(self, room: Room, stay: DateRange) -> int:
+        self._counter.inc()
+        return self._inner.count_confirmed(room, stay)
 
 
 def nov(check_in: int, check_out: int) -> DateRange:
@@ -39,15 +88,29 @@ def names(rooms: list[Room]) -> str:
     return ", ".join(room.number for room in rooms)
 
 
-def build_web_service() -> BookingService:
+def build_web_app():
+    counter = QueryCounter()
     if os.getenv("USE_IN_MEMORY") == "1":
-        rooms = InMemoryRoomCatalog([R7, R8])
-        store = InMemoryReservationStore()
+        raw_rooms: RoomCatalog = InMemoryRoomCatalog([R7, R8])
+        raw_store: ReservationRepository = InMemoryReservationStore()
     else:
         dsn = os.getenv("DATABASE_URL", DEFAULT_DSN)
-        rooms = PostgresRoomCatalog(dsn)
-        store = PostgresReservationStore(dsn)
-    return BookingService(rooms, store, EmailSender(), payments=SimulatedPaymentGateway())
+        raw_rooms = PostgresRoomCatalog(dsn)
+        raw_store = PostgresReservationStore(dsn)
+
+    rooms = CountingRoomCatalog(raw_rooms, counter)
+    store = CountingReservationStore(raw_store, counter)
+    service = BookingService(rooms, store, EmailSender(), payments=SimulatedPaymentGateway())
+
+    cache: AvailabilityCache | None
+    if os.getenv("NO_CACHE") == "1":
+        cache = None
+    elif os.getenv("USE_IN_MEMORY") == "1":
+        cache = InMemoryAvailabilityCache()
+    else:
+        cache = RedisAvailabilityCache(os.getenv("REDIS_URL", DEFAULT_REDIS_URL))
+
+    return create_app(service, cache=cache, get_db_queries=lambda: counter.count)
 
 
 def run_demo() -> None:
@@ -93,8 +156,8 @@ def run_race() -> None:
 
 
 def run_web() -> None:
-    app = create_app(build_web_service())
-    uvicorn.run(app, host="127.0.0.1", port=5080)
+    port = int(os.getenv("PORT", "5080"))
+    uvicorn.run(build_web_app(), host="127.0.0.1", port=port)
 
 
 if __name__ == "__main__":
