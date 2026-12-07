@@ -1,13 +1,27 @@
-"""BookingService: bron qilish qoidalari. Faqat modullarning ochiq shartnomalariga tayanadi."""
+"""BookingService: bron qilish qoidalari, idempotency va modullarning ochiq shartnomalari."""
 from __future__ import annotations
 
+import hashlib
 import time
 
 from hotel_booking.notifications import ConfirmationMessage, Notifier
 from hotel_booking.payments import PaymentGateway, PaymentRequest
 from hotel_booking.rooms import Room, RoomCatalog
 
-from .domain import BookingResult, DateRange, Guest, OverlapRejected, Reservation, ReservationRepository
+from .domain import (
+    BookingResult,
+    DateRange,
+    Guest,
+    IdempotencyConflict,
+    OverlapRejected,
+    Reservation,
+    ReservationRepository,
+)
+
+
+def compute_request_hash(guest: Guest, room: Room, stay: DateRange) -> str:
+    payload = f"{guest.name}|{guest.email}|{room.number}|{stay.check_in.isoformat()}|{stay.check_out.isoformat()}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 class BookingService:
@@ -28,13 +42,20 @@ class BookingService:
     def find_free_rooms(self, stay: DateRange) -> list[Room]:
         return [room for room in self.rooms.all_rooms() if not self.store.has_overlap(room, stay)]
 
-    def reserve(self, guest: Guest, room: Room, stay: DateRange) -> BookingResult:
+    def reserve(
+        self,
+        guest: Guest,
+        room: Room,
+        stay: DateRange,
+        idempotency_key: str | None = None,
+    ) -> BookingResult:
         if not stay.is_valid():
             return BookingResult("InvalidDates")
         room_info = self.rooms.check(room.number)
         if not room_info.exists or not room_info.in_service:
             return BookingResult("Unavailable")
-        if self.store.has_overlap(room, stay):
+
+        if idempotency_key is None and self.store.has_overlap(room, stay):
             return BookingResult("Unavailable")
 
         time.sleep(self.slow_step_seconds)  # odatda 0; musobaqa demosi bu qadamni sekinlashtiradi
@@ -48,9 +69,18 @@ class BookingService:
                 return BookingResult("PaymentFailed")
 
         try:
-            self.store.save(reservation)
+            if idempotency_key is not None:
+                req_hash = compute_request_hash(guest, room, stay)
+                saved_id = self.store.save_idempotent(reservation, idempotency_key, req_hash)
+                if saved_id != reservation.id:
+                    return BookingResult("Accepted", saved_id)
+            else:
+                self.store.save(reservation)
+        except IdempotencyConflict:
+            return BookingResult("IdempotencyConflict")
         except OverlapRejected:
             return BookingResult("Unavailable")
+
         self.notifier.send_confirmation(
             ConfirmationMessage(
                 reservation_id=reservation.id,

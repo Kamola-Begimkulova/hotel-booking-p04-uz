@@ -12,6 +12,7 @@ from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, Sl
 from hotel_booking.payments.internal import SimulatedPaymentGateway
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.retry import retry_with_jitter
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog
 
@@ -261,6 +262,84 @@ class ApiTests(unittest.TestCase):
         counts = notifier.counts()
         self.assertEqual(counts.completed, 3)
         self.assertEqual(counts.in_flight, 0)
+
+    # 12 - P11: yo'qolgan javobdan keyin Idempotency-Key bilan qayta urinish 409 emas, birinchi R101 ni qaytaradi
+    def test_idempotent_retry_returns_same_booking_instead_of_409(self):
+        payload = {
+            "guest_name": "Madina",
+            "guest_email": "madina@example.com",
+            "room_number": "R7",
+            "check_in": "2026-11-12",
+            "check_out": "2026-11-14",
+        }
+        headers = {"Idempotency-Key": "k-7f3a"}
+        first = self.client.post("/reservations", json=payload, headers=headers)
+        second = self.client.post("/reservations", json=payload, headers=headers)
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 201)
+        self.assertEqual(first.json()["id"], second.json()["id"])
+
+    # 13 - P11: bir xil Idempotency-Key boshqa so'rov tarkibi bilan yuborilsa 422 qaytaradi
+    def test_reused_idempotency_key_with_different_payload_returns_422(self):
+        headers = {"Idempotency-Key": "k-7f3a"}
+        first = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+            headers=headers,
+        )
+        self.assertEqual(first.status_code, 201)
+
+        different = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R8",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+            headers=headers,
+        )
+        self.assertEqual(different.status_code, 422)
+
+    # 14 - P11: retry helper exponential backoff + full jitter va deadline ga amal qiladi
+    def test_retry_helper_uses_backoff_jitter_and_respects_deadline(self):
+        now = [0.0]
+        sleeps: list[float] = []
+        attempts = [0]
+
+        def clock() -> float:
+            return now[0]
+
+        def sleep_fn(dt: float) -> None:
+            sleeps.append(dt)
+            now[0] += dt
+
+        def always_fails() -> None:
+            attempts[0] += 1
+            raise RuntimeError("vaqtinchalik tarmoq xatosi")
+
+        with self.assertRaises(RuntimeError):
+            retry_with_jitter(
+                always_fails,
+                max_attempts=10,
+                base_delay=0.1,
+                max_delay=0.5,
+                deadline_seconds=0.35,
+                clock=clock,
+                sleep_fn=sleep_fn,
+                uniform_fn=lambda _a, b: b,
+            )
+
+        self.assertLess(attempts[0], 10)
+        self.assertAlmostEqual(sum(sleeps), 0.35, places=6)
 
 
 if __name__ == "__main__":

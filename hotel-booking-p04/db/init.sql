@@ -27,6 +27,13 @@ CREATE TABLE IF NOT EXISTS reservations (
         WHERE (status = 'Confirmed')
 );
 
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    reservation_id TEXT REFERENCES reservations(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 INSERT INTO rooms (number, room_type, nightly_rate, in_service)
 VALUES
     ('R7', 'Standard', 100, TRUE),

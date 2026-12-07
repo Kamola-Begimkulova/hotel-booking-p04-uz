@@ -1,4 +1,4 @@
-"""Reservations modulining ichki kodi: qulfli xotira va PostgreSQL omborlari."""
+"""Reservations modulining ichki kodi: qulfli xotira va PostgreSQL omborlari (idempotency bilan)."""
 from __future__ import annotations
 
 import threading
@@ -7,12 +7,13 @@ import psycopg2
 
 from hotel_booking.rooms import Room
 
-from .domain import DateRange, Guest, OverlapRejected, Reservation, ReservationStatus
+from .domain import DateRange, Guest, IdempotencyConflict, OverlapRejected, Reservation, ReservationStatus
 
 
 class InMemoryReservationStore:
     def __init__(self) -> None:
         self._rows: list[Reservation] = []
+        self._idempotency: dict[str, tuple[str, str]] = {}  # key -> (request_hash, reservation_id)
         self._lock = threading.Lock()
         self._next_id = 101
 
@@ -32,14 +33,30 @@ class InMemoryReservationStore:
 
     def save(self, reservation: Reservation) -> None:
         with self._lock:
-            for index, row in enumerate(self._rows):
-                if row.id == reservation.id:
-                    self._rows[index] = reservation
-                    return
-            if reservation.status == ReservationStatus.CONFIRMED:
-                if any(row.blocks(reservation.room, reservation.stay) for row in self._rows):
-                    raise OverlapRejected("Xona bu kechalar uchun allaqachon band")
-            self._rows.append(reservation)
+            self._save_unlocked(reservation)
+
+    def save_idempotent(self, reservation: Reservation, idempotency_key: str, request_hash: str) -> str:
+        with self._lock:
+            existing = self._idempotency.get(idempotency_key)
+            if existing is not None:
+                stored_hash, stored_id = existing
+                if stored_hash != request_hash:
+                    raise IdempotencyConflict("Idempotency-Key boshqa so'rov uchun qayta ishlatilgan")
+                return stored_id
+
+            self._save_unlocked(reservation)
+            self._idempotency[idempotency_key] = (request_hash, reservation.id)
+            return reservation.id
+
+    def _save_unlocked(self, reservation: Reservation) -> None:
+        for index, row in enumerate(self._rows):
+            if row.id == reservation.id:
+                self._rows[index] = reservation
+                return
+        if reservation.status == ReservationStatus.CONFIRMED:
+            if any(row.blocks(reservation.room, reservation.stay) for row in self._rows):
+                raise OverlapRejected("Xona bu kechalar uchun allaqachon band")
+        self._rows.append(reservation)
 
     def find(self, reservation_id: str) -> Reservation | None:
         with self._lock:
@@ -83,24 +100,69 @@ class PostgresReservationStore:
         try:
             with psycopg2.connect(self._dsn) as conn:
                 with conn.cursor() as cur:
-                    cur.execute(
-                        "INSERT INTO reservations (id, guest_name, guest_email, room_number, check_in, check_out, status) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                        "ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status",
-                        (
-                            reservation.id,
-                            reservation.guest.name,
-                            reservation.guest.email,
-                            reservation.room.number,
-                            reservation.stay.check_in,
-                            reservation.stay.check_out,
-                            reservation.status.value,
-                        ),
-                    )
+                    self._upsert_reservation(cur, reservation)
         except psycopg2.IntegrityError as error:
             if getattr(error, "pgcode", None) == "23P01":
                 raise OverlapRejected("PostgreSQL exclusion constraint rad etdi") from error
             raise
+
+    def save_idempotent(self, reservation: Reservation, idempotency_key: str, request_hash: str) -> str:
+        conn = psycopg2.connect(self._dsn)
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    try:
+                        cur.execute(
+                            "INSERT INTO idempotency_keys (key, request_hash) VALUES (%s, %s)",
+                            (idempotency_key, request_hash),
+                        )
+                    except psycopg2.IntegrityError as err:
+                        if getattr(err, "pgcode", None) != "23505":
+                            raise
+                        conn.rollback()
+                        with conn.cursor() as read_cur:
+                            read_cur.execute(
+                                "SELECT reservation_id, request_hash FROM idempotency_keys WHERE key = %s",
+                                (idempotency_key,),
+                            )
+                            row = read_cur.fetchone()
+                            if row is None:
+                                raise
+                            stored_id, stored_hash = row[0], row[1]
+                            if stored_hash != request_hash:
+                                raise IdempotencyConflict("Idempotency-Key boshqa so'rov uchun qayta ishlatilgan")
+                            return str(stored_id)
+
+                    try:
+                        self._upsert_reservation(cur, reservation)
+                    except psycopg2.IntegrityError as err:
+                        if getattr(err, "pgcode", None) == "23P01":
+                            raise OverlapRejected("PostgreSQL exclusion constraint rad etdi") from err
+                        raise
+
+                    cur.execute(
+                        "UPDATE idempotency_keys SET reservation_id = %s WHERE key = %s",
+                        (reservation.id, idempotency_key),
+                    )
+                    return reservation.id
+        finally:
+            conn.close()
+
+    def _upsert_reservation(self, cur, reservation: Reservation) -> None:
+        cur.execute(
+            "INSERT INTO reservations (id, guest_name, guest_email, room_number, check_in, check_out, status) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status",
+            (
+                reservation.id,
+                reservation.guest.name,
+                reservation.guest.email,
+                reservation.room.number,
+                reservation.stay.check_in,
+                reservation.stay.check_out,
+                reservation.status.value,
+            ),
+        )
 
     def find(self, reservation_id: str) -> Reservation | None:
         with psycopg2.connect(self._dsn) as conn:

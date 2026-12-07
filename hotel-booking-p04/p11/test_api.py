@@ -1,0 +1,346 @@
+"""P07–P10 API testlari (FastAPI TestClient orqali). Ishga tushirish: python -m unittest -v"""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+import time
+import unittest
+
+from fastapi.testclient import TestClient
+
+from hotel_booking.api import create_app
+from hotel_booking.api_cache import InMemoryAvailabilityCache
+from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, SlowEmailSender
+from hotel_booking.payments.internal import SimulatedPaymentGateway
+from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
+from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.retry import retry_with_jitter
+from hotel_booking.rooms import Room
+from hotel_booking.rooms.internal import InMemoryRoomCatalog
+
+R7 = Room("R7", "Standard", nightly_rate=100)
+R8 = Room("R8", "Deluxe", nightly_rate=150)
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        service = BookingService(rooms, store, EmailSender(), payments=SimulatedPaymentGateway())
+        self.cache = InMemoryAvailabilityCache()
+        self.client = TestClient(create_app(service, cache=self.cache))
+
+    # 1 - Qidiruv: 200 OK (va limit/after sahifalash)
+    def test_search_free_rooms_returns_200(self):
+        res = self.client.get("/rooms/free?check_in=2026-11-12&check_out=2026-11-14&limit=1")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual([r["number"] for r in body["rooms"]], ["R7"])
+        self.assertEqual(body["next_after"], "R7")
+
+        res_next = self.client.get("/rooms/free?check_in=2026-11-12&check_out=2026-11-14&limit=1&after=R7")
+        self.assertEqual(res_next.status_code, 200)
+        self.assertEqual([r["number"] for r in res_next.json()["rooms"]], ["R8"])
+        self.assertIsNone(res_next.json()["next_after"])
+
+    # 2 - Bron: 201 Created, keyin to'qnashuvda 409 Conflict
+    def test_book_returns_201_then_409_on_overlap(self):
+        first = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(first.json()["id"], "R101")
+
+        second = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Otabek",
+                "guest_email": "otabek@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-13",
+                "check_out": "2026-11-15",
+            },
+        )
+        self.assertEqual(second.status_code, 409)
+
+    # 3 - Noto'g'ri sanalar: 400 Bad Request
+    def test_book_invalid_dates_returns_400(self):
+        res = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Otabek",
+                "guest_email": "otabek@example.com",
+                "room_number": "R8",
+                "check_in": "2026-11-15",
+                "check_out": "2026-11-15",
+            },
+        )
+        self.assertEqual(res.status_code, 400)
+
+    # 4 - Bekor qilish: 204 No Content, keyin 404 Not Found
+    def test_cancel_returns_204_then_404(self):
+        created = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        res_id = created.json()["id"]
+
+        deleted = self.client.delete(f"/reservations/{res_id}")
+        self.assertEqual(deleted.status_code, 204)
+
+        again = self.client.delete(f"/reservations/{res_id}")
+        self.assertEqual(again.status_code, 404)
+
+    # 5 - P08: takroriy qidiruvda kesh hit bo'ladi va /stats hisoblaydi
+    def test_cache_hits_on_repeated_search(self):
+        url = "/rooms/free?check_in=2026-11-12&check_out=2026-11-14"
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+        stats = self.client.get("/stats").json()
+        self.assertEqual(stats["searches"], 2)
+        self.assertEqual(stats["cache_misses"], 1)
+        self.assertEqual(stats["cache_hits"], 1)
+
+    # 6 - P08: bron qilish va bekor qilish keshni darhol yangilaydi (invalidatsiya)
+    def test_booking_and_cancel_invalidate_cache(self):
+        url = "/rooms/free?check_in=2026-11-12&check_out=2026-11-14"
+        before = [r["number"] for r in self.client.get(url).json()["rooms"]]
+        self.assertEqual(before, ["R7", "R8"])
+
+        booked = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        self.assertEqual(booked.status_code, 201)
+
+        after_book = [r["number"] for r in self.client.get(url).json()["rooms"]]
+        self.assertEqual(after_book, ["R8"])
+
+        cancelled = self.client.delete(f"/reservations/{booked.json()['id']}")
+        self.assertEqual(cancelled.status_code, 204)
+
+        after_cancel = [r["number"] for r in self.client.get(url).json()["rooms"]]
+        self.assertEqual(after_cancel, ["R7", "R8"])
+
+    # 7 - P09: bir vaqtda kelgan ikkita bron so'rovidan faqat bittasi 201 oladi, ikkinchisi 409
+    def test_concurrent_bookings_only_one_succeeds(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        service = BookingService(
+            rooms,
+            store,
+            EmailSender(),
+            payments=SimulatedPaymentGateway(),
+            slow_step_seconds=0.1,
+        )
+        client = TestClient(create_app(service, cache=InMemoryAvailabilityCache()))
+
+        def book(name: str, email: str) -> int:
+            res = client.post(
+                "/reservations",
+                json={
+                    "guest_name": name,
+                    "guest_email": email,
+                    "room_number": "R7",
+                    "check_in": "2026-11-12",
+                    "check_out": "2026-11-14",
+                },
+            )
+            return res.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(book, "Madina", "madina@example.com")
+            f2 = pool.submit(book, "Otabek", "otabek@example.com")
+            statuses = sorted([f1.result(), f2.result()])
+
+        self.assertEqual(statuses, [201, 409])
+
+    # 8 - P09: ombor darajasida to'g'ridan-to'g'ri kesishuv saqlash OverlapRejected bilan rad etiladi
+    def test_store_rejects_overlap_directly_with_overlap_rejected(self):
+        store = InMemoryReservationStore()
+        stay1 = DateRange(date(2026, 11, 12), date(2026, 11, 14))
+        stay2 = DateRange(date(2026, 11, 13), date(2026, 11, 15))
+        store.save(Reservation("R101", Guest("Madina", "madina@example.com"), R7, stay1))
+        with self.assertRaises(OverlapRejected):
+            store.save(Reservation("R102", Guest("Otabek", "otabek@example.com"), R7, stay2))
+
+    # 9 - P10: sekin pochta serverida ham navbat tufayli bron darhol 201 qaytaradi
+    def test_queued_notifier_makes_booking_fast_while_sender_is_slow(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        notifier = QueuedNotifier(SlowEmailSender(delay_seconds=0.3), max_queue_size=8)
+        service = BookingService(rooms, store, notifier, payments=SimulatedPaymentGateway())
+        client = TestClient(create_app(service, get_notification_counts=notifier.counts))
+
+        t0 = time.perf_counter()
+        res = client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        elapsed = time.perf_counter() - t0
+        self.assertEqual(res.status_code, 201)
+        self.assertLess(elapsed, 0.2)
+
+        notifier.drain(timeout=5.0)
+        stats = client.get("/stats").json()["notifications"]
+        self.assertEqual(stats["queued"], 1)
+        self.assertEqual(stats["completed"], 1)
+        self.assertEqual(stats["rejected"], 0)
+        self.assertEqual(stats["in_flight"], 0)
+
+    # 10 - P10: navbat to'lganda backpressure xabarni rad etadi (rejected), lekin hamma bron 201 bo'ladi
+    def test_bounded_queue_counts_rejected_when_full_while_booking_succeeds(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        notifier = QueuedNotifier(SlowEmailSender(delay_seconds=0.2), max_queue_size=2)
+        service = BookingService(rooms, store, notifier, payments=SimulatedPaymentGateway())
+        client = TestClient(create_app(service, get_notification_counts=notifier.counts))
+
+        for day in range(1, 7):
+            res = client.post(
+                "/reservations",
+                json={
+                    "guest_name": f"Guest-{day}",
+                    "guest_email": f"g{day}@example.com",
+                    "room_number": "R7",
+                    "check_in": f"2026-12-{day:02d}",
+                    "check_out": f"2026-12-{day + 1:02d}",
+                },
+            )
+            self.assertEqual(res.status_code, 201)
+
+        notifier.drain(timeout=5.0)
+        stats = client.get("/stats").json()["notifications"]
+        self.assertEqual(stats["queued"] + stats["rejected"], 6)
+        self.assertGreater(stats["rejected"], 0)
+        self.assertEqual(stats["completed"], stats["queued"])
+
+    # 11 - P10: ilova to'xtaganda (shutdown) drain qolgan xabarlarni yuborib tugatadi
+    def test_drain_flushes_pending_notifications_on_shutdown(self):
+        rooms = InMemoryRoomCatalog([R7, R8])
+        store = InMemoryReservationStore()
+        notifier = QueuedNotifier(SlowEmailSender(delay_seconds=0.05), max_queue_size=8)
+        service = BookingService(rooms, store, notifier, payments=SimulatedPaymentGateway())
+        with TestClient(create_app(service, get_notification_counts=notifier.counts, on_shutdown=notifier.drain)) as c:
+            for day in range(1, 4):
+                res = c.post(
+                    "/reservations",
+                    json={
+                        "guest_name": f"Guest-{day}",
+                        "guest_email": f"g{day}@example.com",
+                        "room_number": "R7",
+                        "check_in": f"2027-01-{day:02d}",
+                        "check_out": f"2027-01-{day + 1:02d}",
+                    },
+                )
+                self.assertEqual(res.status_code, 201)
+
+        counts = notifier.counts()
+        self.assertEqual(counts.completed, 3)
+        self.assertEqual(counts.in_flight, 0)
+
+    # 12 - P11: yo'qolgan javobdan keyin Idempotency-Key bilan qayta urinish 409 emas, birinchi R101 ni qaytaradi
+    def test_idempotent_retry_returns_same_booking_instead_of_409(self):
+        payload = {
+            "guest_name": "Madina",
+            "guest_email": "madina@example.com",
+            "room_number": "R7",
+            "check_in": "2026-11-12",
+            "check_out": "2026-11-14",
+        }
+        headers = {"Idempotency-Key": "k-7f3a"}
+        first = self.client.post("/reservations", json=payload, headers=headers)
+        second = self.client.post("/reservations", json=payload, headers=headers)
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 201)
+        self.assertEqual(first.json()["id"], second.json()["id"])
+
+    # 13 - P11: bir xil Idempotency-Key boshqa so'rov tarkibi bilan yuborilsa 422 qaytaradi
+    def test_reused_idempotency_key_with_different_payload_returns_422(self):
+        headers = {"Idempotency-Key": "k-7f3a"}
+        first = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+            headers=headers,
+        )
+        self.assertEqual(first.status_code, 201)
+
+        different = self.client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R8",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+            headers=headers,
+        )
+        self.assertEqual(different.status_code, 422)
+
+    # 14 - P11: retry helper exponential backoff + full jitter va deadline ga amal qiladi
+    def test_retry_helper_uses_backoff_jitter_and_respects_deadline(self):
+        now = [0.0]
+        sleeps: list[float] = []
+        attempts = [0]
+
+        def clock() -> float:
+            return now[0]
+
+        def sleep_fn(dt: float) -> None:
+            sleeps.append(dt)
+            now[0] += dt
+
+        def always_fails() -> None:
+            attempts[0] += 1
+            raise RuntimeError("vaqtinchalik tarmoq xatosi")
+
+        with self.assertRaises(RuntimeError):
+            retry_with_jitter(
+                always_fails,
+                max_attempts=10,
+                base_delay=0.1,
+                max_delay=0.5,
+                deadline_seconds=0.35,
+                clock=clock,
+                sleep_fn=sleep_fn,
+                uniform_fn=lambda _a, b: b,
+            )
+
+        self.assertLess(attempts[0], 10)
+        self.assertAlmostEqual(sum(sleeps), 0.35, places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

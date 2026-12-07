@@ -176,3 +176,17 @@ Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (ham
 - `test_api.py` ga 3 ta queue testi qo'shildi (jami 19 ta test: `OK`).
 - `lint-imports`: `Contracts: 3 kept, 0 broken.`
 - `docs/queue-trace.md` va `docs/adr-004-notification-concurrency.md` yozildi.
+
+
+# P11 design notes
+
+## 1-5-qadamlar - Idempotency jadvali, hash va bitta tranzaksiya
+- `db/init.sql` ga `idempotency_keys` jadvali qo'shildi (`key` PK, `request_hash`, `reservation_id`).
+- `reservations/domain.py` va `booking.py` ga `IdempotencyConflict`, `compute_request_hash()` va `save_idempotent()` qo'shildi.
+- `api.py` da `Idempotency-Key` headeri qabul qilinadi: takroriy bir xil so'rovda birinchi `201` + `id` qaytadi, boshqa tarkibli so'rovda `422` qaytadi.
+
+## 6-7-qadamlar - Jitterli retry, testlar va ADR-005
+- `hotel_booking/retry.py` da `retry_with_jitter()` (exponential backoff + full jitter + deadline) yozildi.
+- `test_api.py` ga 3 ta P11 testi qo'shildi (jami 22 ta test: `OK`).
+- `lint-imports`: `Contracts: 3 kept, 0 broken.`
+- `docs/adr-005-idempotent-booking.md` yozildi.

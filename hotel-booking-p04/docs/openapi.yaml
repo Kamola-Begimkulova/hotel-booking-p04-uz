@@ -61,7 +61,13 @@ paths:
           description: Noto'g'ri sanalar (InvalidDates)
   /reservations:
     post:
-      summary: Xona bron qilish (R2, R3)
+      summary: Xona bron qilish (R2, R3, P11 idempotency)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -98,6 +104,8 @@ paths:
           description: Noto'g'ri sanalar (InvalidDates)
         "409":
           description: Xona band yoki mavjud emas (Unavailable)
+        "422":
+          description: Idempotency-Key boshqa so'rov uchun qayta ishlatilgan
   /reservations/{reservation_id}:
     delete:
       summary: Bronni bekor qilish (R4)

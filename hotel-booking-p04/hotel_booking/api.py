@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -117,14 +117,19 @@ def create_app(
         return _paginate_rooms(room_dicts, limit, after)
 
     @app.post("/reservations", status_code=201)
-    def create_reservation(body: ReserveRequest) -> dict[str, str | None]:
+    def create_reservation(
+        body: ReserveRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, str | None]:
         stay = DateRange(body.check_in, body.check_out)
         guest = Guest(body.guest_name, body.guest_email)
-        result = service.reserve(guest, Room(body.room_number, ""), stay)
+        result = service.reserve(guest, Room(body.room_number, ""), stay, idempotency_key=idempotency_key)
         if result.outcome == "InvalidDates":
             raise HTTPException(status_code=400, detail="InvalidDates")
         if result.outcome == "Unavailable":
             raise HTTPException(status_code=409, detail="Unavailable")
+        if result.outcome == "IdempotencyConflict":
+            raise HTTPException(status_code=422, detail="IdempotencyKeyReused")
         if result.outcome != "Accepted":
             raise HTTPException(status_code=400, detail=result.outcome)
         if cache is not None:

@@ -75,6 +75,10 @@ class CountingReservationStore:
         self._counter.inc()
         self._inner.save(reservation)
 
+    def save_idempotent(self, reservation: Reservation, idempotency_key: str, request_hash: str) -> str:
+        self._counter.inc()
+        return self._inner.save_idempotent(reservation, idempotency_key, request_hash)
+
     def find(self, reservation_id: str) -> Reservation | None:
         self._counter.inc()
         return self._inner.find(reservation_id)
