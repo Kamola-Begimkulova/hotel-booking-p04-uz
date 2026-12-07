@@ -1,4 +1,12 @@
--- P09: btree_gist, id ketma-ketligi va double-booking ni taqiqlovchi exclusion constraint
+-- P09–P12: btree_gist, sequence, exclusion constraint, idempotency_keys va replicator roli
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator') THEN
+        CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'repl_password';
+    END IF;
+END
+$$;
 
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 

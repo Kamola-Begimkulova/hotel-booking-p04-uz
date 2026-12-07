@@ -99,3 +99,6 @@ class BookingService:
             return False
         self.store.save(reservation)
         return True
+
+    def get_reservation(self, reservation_id: str) -> Reservation | None:
+        return self.store.find(reservation_id)

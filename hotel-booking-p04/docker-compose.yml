@@ -2,6 +2,16 @@ services:
   db:
     image: postgres:18
     container_name: hotel-booking-db
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=replica"
+      - "-c"
+      - "max_wal_senders=4"
+      - "-c"
+      - "max_replication_slots=4"
+      - "-c"
+      - "hba_file=/etc/postgresql/pg_hba.conf"
     environment:
       POSTGRES_USER: hotel
       POSTGRES_PASSWORD: hotel_password
@@ -11,6 +21,36 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hotel -d hotel_booking"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  db-replica:
+    image: postgres:18
+    container_name: hotel-booking-db-replica
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: repl_password
+    command:
+      - "bash"
+      - "-c"
+      - |
+        if [ ! -s /var/lib/postgresql/data/PG_VERSION ]; then
+          rm -rf /var/lib/postgresql/data/*
+          until pg_basebackup -h db -D /var/lib/postgresql/data -U replicator -Fp -Xs -P -R; do
+            sleep 2
+          done
+        fi
+        exec docker-entrypoint.sh postgres
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata_replica:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U hotel -d hotel_booking"]
       interval: 5s
@@ -30,3 +70,4 @@ services:
 
 volumes:
   pgdata:
+  pgdata_replica:

@@ -107,6 +107,19 @@ paths:
         "422":
           description: Idempotency-Key boshqa so'rov uchun qayta ishlatilgan
   /reservations/{reservation_id}:
+    get:
+      summary: Bronni ko'rish (R5, P12 Read-Your-Writes / Replica)
+      parameters:
+        - name: reservation_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Bron ma'lumotlari
+        "404":
+          description: Bron topilmadi
     delete:
       summary: Bronni bekor qilish (R4)
       parameters:

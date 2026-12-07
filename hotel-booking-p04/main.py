@@ -18,6 +18,7 @@ from hotel_booking.api import create_app
 from hotel_booking.api_cache import AvailabilityCache, InMemoryAvailabilityCache, RedisAvailabilityCache
 from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, SlowEmailSender
 from hotel_booking.payments.internal import SimulatedPaymentGateway
+from hotel_booking.read_routing import RoutingReservationRepository
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationRepository
 from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
 from hotel_booking.rooms import Room, RoomCatalog, RoomInfo
@@ -29,6 +30,7 @@ MADINA = Guest("Madina", "madina@example.com")
 OTABEK = Guest("Otabek", "otabek@example.com")
 NILUFAR = Guest("Nilufar", "nilufar@example.com")
 DEFAULT_DSN = "postgresql://hotel:hotel_password@localhost:5432/hotel_booking"
+DEFAULT_REPLICA_DSN = "postgresql://hotel:hotel_password@localhost:5433/hotel_booking"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
 
@@ -100,11 +102,16 @@ def build_web_app():
     counter = QueryCounter()
     if os.getenv("USE_IN_MEMORY") == "1":
         raw_rooms: RoomCatalog = InMemoryRoomCatalog([R7, R8])
-        raw_store: ReservationRepository = InMemoryReservationStore()
+        shared_store = InMemoryReservationStore()
+        raw_store: ReservationRepository = RoutingReservationRepository(shared_store, shared_store)
     else:
         dsn = os.getenv("DATABASE_URL", DEFAULT_DSN)
+        replica_dsn = os.getenv("REPLICA_DATABASE_URL", DEFAULT_REPLICA_DSN)
         raw_rooms = PostgresRoomCatalog(dsn)
-        raw_store = PostgresReservationStore(dsn)
+        raw_store = RoutingReservationRepository(
+            PostgresReservationStore(dsn),
+            PostgresReservationStore(replica_dsn),
+        )
 
     rooms = CountingRoomCatalog(raw_rooms, counter)
     store = CountingReservationStore(raw_store, counter)

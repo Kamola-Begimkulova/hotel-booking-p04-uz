@@ -190,3 +190,16 @@ Ilovada `*.internal` modullarini import qiladigan yagona fayl — `main.py` (ham
 - `test_api.py` ga 3 ta P11 testi qo'shildi (jami 22 ta test: `OK`).
 - `lint-imports`: `Contracts: 3 kept, 0 broken.`
 - `docs/adr-005-idempotent-booking.md` yozildi.
+
+
+# P12 design notes
+
+## 1-4-qadamlar - PostgreSQL Replica, GET /reservations/{id} va ReadYourWrites
+- `docker-compose.yml` ga `db-replica` (`5433`), `db/pg_hba.conf` va `db/init.sql` ga `replicator` roli qo'shildi.
+- `BookingService.get_reservation()` va `GET /reservations/{reservation_id}` endpointi qo'shildi (`openapi.yaml` yangilandi).
+- `hotel_booking/read_routing.py` (`RoutingReservationRepository`) yaratildi: yozishlar Primary ga, o'qishlar Replica ga, lekin `read_your_writes` cookie (`5` soniya) bor mijozning o'qishlari Primary ga yo'naltiriladi.
+
+## 5-6-qadamlar - Testlar, lag tahlili va ADR-006
+- `test_api.py` ga 4 ta P12 testi qo'shildi (jami 26 ta test: `OK`).
+- `lint-imports`: `Contracts: 3 kept, 0 broken.`
+- `docs/replica-lag.md` va `docs/adr-006-read-replica.md` yozildi.

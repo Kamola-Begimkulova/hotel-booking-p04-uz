@@ -10,6 +10,7 @@ from hotel_booking.api import create_app
 from hotel_booking.api_cache import InMemoryAvailabilityCache
 from hotel_booking.notifications.internal import EmailSender, QueuedNotifier, SlowEmailSender
 from hotel_booking.payments.internal import SimulatedPaymentGateway
+from hotel_booking.read_routing import RoutingReservationRepository
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.retry import retry_with_jitter
@@ -340,6 +341,74 @@ class ApiTests(unittest.TestCase):
 
         self.assertLess(attempts[0], 10)
         self.assertAlmostEqual(sum(sleeps), 0.35, places=6)
+
+    # 15 - P12: cookiesiz GET /reservations/{id} replikadan o'qiydi (replika kechiksa 404 chiqadi)
+    def test_get_reservation_reads_from_replica_when_no_cookie(self):
+        primary = InMemoryReservationStore()
+        replica = InMemoryReservationStore()
+        primary.save(Reservation("R101", Guest("Madina", "madina@example.com"), R7, DateRange(date(2026, 11, 12), date(2026, 11, 14))))
+        service = BookingService(InMemoryRoomCatalog([R7, R8]), RoutingReservationRepository(primary, replica), EmailSender())
+        client = TestClient(create_app(service))
+
+        res = client.get("/reservations/R101")
+        self.assertEqual(res.status_code, 404)
+
+    # 16 - P12: bron qilgandan keyin read_your_writes cookie 5 soniya davomida Primary ga yo'naltiradi
+    def test_read_your_writes_cookie_routes_to_primary_for_5_seconds(self):
+        primary = InMemoryReservationStore()
+        replica = InMemoryReservationStore()  # replika hali yangilanmagan (kechikkan)
+        now = [1000.0]
+        service = BookingService(InMemoryRoomCatalog([R7, R8]), RoutingReservationRepository(primary, replica), EmailSender())
+        client = TestClient(create_app(service, clock=lambda: now[0]))
+
+        created = client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertIn("read_your_writes", created.cookies)
+
+        # Cookie bilan 5 soniya ichida replika bo'sh bo'lsa ham Primary dan 200 OK oladi
+        now[0] = 1002.0
+        seen = client.get(f"/reservations/{created.json()['id']}")
+        self.assertEqual(seen.status_code, 200)
+        self.assertEqual(seen.json()["guest_name"], "Madina")
+
+    # 17 - P12: 5 soniyalik oyna tugagach o'qish yana Replikaga qaytadi
+    def test_expired_read_your_writes_cookie_routes_back_to_replica(self):
+        primary = InMemoryReservationStore()
+        replica = InMemoryReservationStore()
+        now = [1000.0]
+        service = BookingService(InMemoryRoomCatalog([R7, R8]), RoutingReservationRepository(primary, replica), EmailSender())
+        client = TestClient(create_app(service, clock=lambda: now[0]))
+
+        created = client.post(
+            "/reservations",
+            json={
+                "guest_name": "Madina",
+                "guest_email": "madina@example.com",
+                "room_number": "R7",
+                "check_in": "2026-11-12",
+                "check_out": "2026-11-14",
+            },
+        )
+        res_id = created.json()["id"]
+
+        # 6 soniya o'tdi -> oyna tugagan, o'qish replikaga boradi (bo'sh replikada 404)
+        now[0] = 1006.0
+        after_window = client.get(f"/reservations/{res_id}")
+        self.assertEqual(after_window.status_code, 404)
+
+    # 18 - P12: noma'lum bron id si 404 qaytaradi
+    def test_get_unknown_reservation_returns_404(self):
+        res = self.client.get("/reservations/R999")
+        self.assertEqual(res.status_code, 404)
 
 
 if __name__ == "__main__":
