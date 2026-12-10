@@ -34,10 +34,10 @@ R8 = Room("R8", "Deluxe", nightly_rate=150)
 MADINA = Guest("Madina", "madina@example.com")
 OTABEK = Guest("Otabek", "otabek@example.com")
 NILUFAR = Guest("Nilufar", "nilufar@example.com")
-DEFAULT_DSN = "postgresql://hotel:hotel_password@localhost:5432/hotel_booking"
-DEFAULT_REPLICA_DSN = "postgresql://hotel:hotel_password@localhost:5433/hotel_booking"
-DEFAULT_PAYMENTS_DSN = "postgresql://payments:payments_password@localhost:5434/payments"
-DEFAULT_REDIS_URL = "redis://localhost:6379/0"
+DEFAULT_DSN = "postgresql://hotel:hotel_password@127.0.0.1:15432/hotel_booking"
+DEFAULT_REPLICA_DSN = "postgresql://hotel:hotel_password@127.0.0.1:15433/hotel_booking"
+DEFAULT_PAYMENTS_DSN = "postgresql://payments:payments_password@127.0.0.1:15434/payments"
+DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/0"
 
 
 class QueryCounter:

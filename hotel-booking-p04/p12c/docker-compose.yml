@@ -37,6 +37,10 @@ services:
       db:
         condition: service_healthy
     environment:
+      PGDATA: /var/lib/postgresql/data
+      POSTGRES_USER: hotel
+      POSTGRES_PASSWORD: hotel_password
+      POSTGRES_DB: hotel_booking
       PGPASSWORD: repl_password
     command:
       - "bash"
@@ -48,7 +52,7 @@ services:
             sleep 2
           done
         fi
-        exec docker-entrypoint.sh postgres
+        exec docker-entrypoint.sh postgres -c max_prepared_transactions=64
     ports:
       - "5433:5432"
     volumes:
